@@ -1,7 +1,7 @@
-# raw footage never goes in git - encoded output in media/ does
+# Raw footage stays out; encoded output in media/ belongs in the repo.
+# Note: no blanket *.mp4 rule here. Git on Windows ignores case, so a
+# rule written *.MP4 also matches media/knight.mp4 and silently skips it.
 raw/
-*.mov
-*.MP4
 .DS_Store
 .vercel
 *.env
