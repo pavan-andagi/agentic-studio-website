@@ -100,6 +100,13 @@ section{padding-block:clamp(3rem,8vw,5.5rem);border-top:1px solid var(--rule)}
   padding:10px}
 .shot img{display:block;width:100%}
 
+.reel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:clamp(1.2rem,3vw,2rem)}
+.reel figure{margin:0;min-width:0}
+.reel video{display:block;width:100%;height:auto;background:var(--panel);
+  border:1px solid var(--rule);border-radius:2px}
+.reel figcaption{color:var(--dim);font-size:.93rem;margin-top:.8rem}
+
 .cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   gap:clamp(1.8rem,4vw,3.4rem)}
 .cols h3{color:var(--ember);margin-bottom:1rem}
@@ -127,6 +134,7 @@ footer .links{display:flex;flex-wrap:wrap;gap:1.6rem;margin-top:1.2rem}
 }
 @media (max-width:560px){
   body{font-size:16px}
+  .reel{grid-template-columns:1fr}
   .cols{grid-template-columns:1fr}
   .strip{grid-template-columns:repeat(2,1fr)}
   .third{grid-template-columns:110px 1fr}
