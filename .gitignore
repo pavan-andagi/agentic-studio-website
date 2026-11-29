@@ -1,0 +1,7 @@
+# raw footage never goes in git - encoded output in media/ does
+raw/
+*.mov
+*.MP4
+.DS_Store
+.vercel
+*.env
