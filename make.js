@@ -17,8 +17,8 @@
      Never put the other one here. That is "secret" (sb_secret_...) or
      "service_role", it bypasses every rule in that file, and it
      belongs on the pod alone. */
-  var SUPABASE_URL = 'https://YOUR-REF.supabase.co';
-  var ANON_KEY = 'YOUR-PUBLISHABLE-OR-ANON-KEY';
+  var SUPABASE_URL = 'https://amkyysfacbxcfpuwnsoo.supabase.co';
+  var ANON_KEY = 'sb_publishable_eLjNAEhRon0RNQqtUQHluA_XNm6ld14';
   /* This key is meant to be published. What anyone may do while
      holding it is decided by the policies, not by hiding it. */
 
