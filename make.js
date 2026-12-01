@@ -17,8 +17,8 @@
      Never put the other one here. That is "secret" (sb_secret_...) or
      "service_role", it bypasses every rule in that file, and it
      belongs on the pod alone. */
-  var SUPABASE_URL = 'https://amkyysfacbxcfpuwnsoo.supabase.co';
-  var ANON_KEY = 'sb_publishable_eLjNAEhRon0RNQqtUQHluA_XNm6ld14';
+  var SUPABASE_URL = 'https://YOUR-REF.supabase.co';
+  var ANON_KEY = 'YOUR-PUBLISHABLE-OR-ANON-KEY';
   /* This key is meant to be published. What anyone may do while
      holding it is decided by the policies, not by hiding it. */
 
@@ -148,7 +148,14 @@
     Promise.all([src ? upload(src) : null, ref ? upload(ref) : null])
       .then(function (keys) {
         say('Queueing…');
-        return fetch(SUPABASE_URL + '/rest/v1/jobs', {
+        /* ?select=id matters. Prefer: return=representation makes
+           PostgREST do INSERT ... RETURNING *, and * means every
+           column - including access_code and error_detail, which this
+           key is deliberately not granted. The insert succeeds and
+           handing the row back fails, which reads as "permission
+           denied for table jobs". Naming the one column we want
+           avoids it. */
+        return fetch(SUPABASE_URL + '/rest/v1/jobs?select=id', {
           method: 'POST',
           headers: headers({
             'Content-Type': 'application/json',
@@ -165,9 +172,21 @@
         });
       })
       .then(function (r) {
-        if (r.status === 401 || r.status === 403)
+        /* 401 and 403 are different failures and must not share a
+           message: one is this page being misconfigured, the other is
+           the person typing the wrong code. Saying "wrong code" for a
+           bad key sends you looking in the wrong place. */
+        if (r.status === 401)
+          throw new Error('This page’s key was rejected — that is a '
+            + 'setup problem, not your code.');
+        if (r.status === 403)
           throw new Error('That access code was not accepted.');
-        if (!r.ok) throw new Error('The queue refused it (' + r.status + ').');
+        if (!r.ok) {
+          return r.text().then(function (body) {
+            throw new Error('The queue refused it (' + r.status + '). '
+              + body.slice(0, 200));
+          });
+        }
         return r.json();
       })
       .then(function (rows) {
