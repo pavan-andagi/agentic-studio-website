@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Make something — Agentic Studio</title>
+<meta name="description" content="Queue an image job. The pod picks it up when it is running.">
+<meta name="robots" content="noindex">
+
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230C0F14'/%3E%3Crect x='7' y='8' width='5' height='16' fill='%23F0883E'/%3E%3Crect x='14' y='8' width='5' height='16' fill='%238D97A8'/%3E%3Crect x='21' y='8' width='4' height='16' fill='%23222A36'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script src="make.js" defer></script>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="make-head">
+    <p class="kicker"><a href="/">Agentic Studio</a></p>
+    <h1>Make something</h1>
+    <p class="lede">Queue a job here. The pod picks it up the next time
+      it is running — if it is asleep, the job waits rather than failing.</p>
+  </header>
+
+  <form id="form" class="form" autocomplete="off">
+
+    <fieldset class="kinds">
+      <legend>What should it do?</legend>
+      <label><input type="radio" name="kind" value="describe" checked>
+        <b>Draw a picture</b><span>Words in, one image out</span></label>
+      <label><input type="radio" name="kind" value="swap">
+        <b>Swap the character</b><span>Your picture, somebody else in it</span></label>
+      <label><input type="radio" name="kind" value="propose">
+        <b>Read a picture</b><span>It writes the prompt for one like it</span></label>
+    </fieldset>
+
+    <div class="field" data-for="describe swap propose">
+      <label for="prompt" id="prompt-label">Describe the picture</label>
+      <textarea id="prompt" name="prompt" rows="3"
+        placeholder="a brass orrery on a cluttered desk, candlelight, shallow focus"></textarea>
+      <p class="hint" id="prompt-hint">What you want to see.</p>
+    </div>
+
+    <div class="field" data-for="swap propose">
+      <label for="source">Your picture</label>
+      <input type="file" id="source" name="source" accept="image/*">
+      <p class="hint">The image to work on. JPEG, PNG or WebP.</p>
+    </div>
+
+    <div class="field" data-for="swap">
+      <label for="reference">The new character</label>
+      <input type="file" id="reference" name="reference" accept="image/*">
+      <p class="hint">A picture of whoever should replace them.</p>
+    </div>
+
+    <div class="field">
+      <label for="code">Access code</label>
+      <input type="password" id="code" name="code">
+      <p class="hint">Remembered on this device after the first time.</p>
+    </div>
+
+    <button type="submit" id="go">Queue it</button>
+    <p class="status" id="status" role="status"></p>
+  </form>
+
+  <section id="jobs-section" hidden>
+    <h2>Your jobs</h2>
+    <div class="jobs" id="jobs"></div>
+  </section>
+
+</div>
+</body>
+</html>

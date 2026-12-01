@@ -91,26 +91,16 @@
 
   <section id="made">
     <div class="head">
-      <h2>Two it made</h2>
+      <h2>What it has made</h2>
       <p class="lede">A described picture, animated. No footage went in —
         these started as a sentence.</p>
     </div>
-    <div class="reel">
-      <figure>
-        <video src="media/knight-1.mp4" poster="media/knight-poster.webp"
-               preload="none" controls muted loop playsinline
-               width="960" height="528"></video>
-        <figcaption>Eight seconds, 24fps. The cape and the ember trail hold
-          their shape across the whole clip.</figcaption>
-      </figure>
-      <figure>
-        <video src="media/shiva-1.mp4" poster="media/shiva-poster.webp"
-               preload="none" controls muted loop playsinline
-               width="960" height="528"></video>
-        <figcaption>The same pipeline, a different brief — and the slower the
-          motion asked for, the better it holds together.</figcaption>
-      </figure>
-    </div>
+    <div class="reel" id="reel"></div>
+    <noscript>
+      <p class="note">The reel is built from
+        <a href="public.json">public.json</a>, which needs JavaScript to
+        render. The file itself lists everything that is there.</p>
+    </noscript>
   </section>
 
   <section id="ways">

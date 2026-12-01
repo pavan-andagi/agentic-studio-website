@@ -1,0 +1,31 @@
+{
+  "updated": "2026-12-01T14:05:00+01:00",
+  "clips": [
+    {
+      "id": "shiva-1",
+      "title": "Dance of dissolution",
+      "note": "The same pipeline, a different brief \u2014 and the slower the motion asked for, the better it holds together.",
+      "src": "media/shiva-1.mp4",
+      "poster": "media/shiva-poster.webp",
+      "seconds": 8.8,
+      "fps": 30,
+      "width": 960,
+      "height": 528,
+      "style": "",
+      "made": "2026-11-29"
+    },
+    {
+      "id": "knight-leap",
+      "title": "The leap",
+      "note": "Eight seconds, 24fps. The cape and the ember trail hold their shape across the whole clip.",
+      "src": "media/knight-leap.mp4",
+      "poster": "media/knight-leap-poster.webp",
+      "seconds": 8.0,
+      "fps": 24,
+      "width": 960,
+      "height": 528,
+      "style": "",
+      "made": "2026-11-29"
+    }
+  ]
+}
