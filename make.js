@@ -17,8 +17,8 @@
      Never put the other one here. That is "secret" (sb_secret_...) or
      "service_role", it bypasses every rule in that file, and it
      belongs on the pod alone. */
-  var SUPABASE_URL = 'https://amkyysfacbxcfpuwnsoo.supabase.co/';
-  var ANON_KEY = 'sb_publishable_eLjNAEhRon0RNQqtUQHluA_XNm6ld14';
+  var SUPABASE_URL = 'https://YOUR-REF.supabase.co';
+  var ANON_KEY = 'YOUR-PUBLISHABLE-OR-ANON-KEY';
   /* This key is meant to be published. What anyone may do while
      holding it is decided by the policies, not by hiding it. */
 
@@ -189,7 +189,12 @@
     var ids = mine();
     if (!ids.length) return Promise.resolve([]);
     var q = '(' + ids.map(function (i) { return '"' + i + '"'; }).join(',') + ')';
-    return fetch(SUPABASE_URL + '/rest/v1/jobs?id=in.' + encodeURIComponent(q) +
+    /* Name the columns rather than asking for *. The browser is only
+       granted some of them, and a * would ask for the ones it is not
+       allowed and fail the whole request. */
+    var cols = 'id,created_at,kind,prompt,status,result_path,result_text,error';
+    return fetch(SUPABASE_URL + '/rest/v1/jobs?select=' + cols +
+      '&id=in.' + encodeURIComponent(q) +
       '&order=created_at.desc', { headers: headers() })
       .then(function (r) { return r.ok ? r.json() : []; })
       .catch(function () { return []; });
