@@ -27,7 +27,7 @@ button{cursor:pointer}
 .away{position:absolute;width:1px;height:1px;overflow:hidden;
   clip-path:inset(50%)}
 
-.top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px;
+.top{max-width:1328px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px;
   padding-top:calc(16px + env(safe-area-inset-top,0px));padding-bottom:12px}
 .brand{font-weight:700;font-size:19px;padding:10px 0}
 nav{display:flex;flex-wrap:wrap;gap:0 26px;margin-left:auto;font-weight:500}
@@ -148,6 +148,10 @@ aside{flex:1 1 320px;max-width:440px;min-width:0}
   background:var(--sky);justify-items:start}
 .changebox .lbl{margin:0}
 .changebox label{display:grid;gap:12px;width:100%}
+.whole .pic{aspect-ratio:auto;height:auto}
+.fold{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;
+  overflow:hidden}
+.plainlink{border:0;background:none}
 @media (max-width:560px){
   main{padding-top:20px}
   nav{margin-left:0;gap:0 20px;width:100%}

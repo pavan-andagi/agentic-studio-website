@@ -1,0 +1,12 @@
+{
+  "name": "agentic-studio-website",
+  "private": true,
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "node build.mjs && tsc"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "2.121.0",
+    "typescript": "6.0.3"
+  }
+}
