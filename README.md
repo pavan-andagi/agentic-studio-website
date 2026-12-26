@@ -1,10 +1,13 @@
 # agentic-studio-website
 
-Two static pages. No build step.
+Two static pages. One of them is written in TypeScript, so there is a
+small build: `npm run build` puts the finished site in `dist/`. Vercel does
+that on every push. If TypeScript finds a mistake the build stops, and the
+live site stays as it was.
 
     index.html        the front page, open to everybody
     studio.html       the studio, signed in: make pictures, library
-    studio.js         ... what it does
+    src/studio.ts     ... what it does; the build makes studio.js from it
     studio.css        ... how it looks
     supabase.js       Supabase's own library, version 2.121.0, unchanged
     media/            encoded stills; raw footage stays out of git
@@ -18,8 +21,8 @@ Open `index.html` in a browser, or serve the folder:
 
 ## Deploy
 
-Vercel, connected to this repo, deploying on push to `main`.
-There is nothing to build - it serves the folder as it stands.
+Vercel, connected to this repo. A push to `development_branch` gives a
+preview; a merge into `main` goes live.
 
 ## Adding a clip
 
