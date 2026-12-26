@@ -155,3 +155,8 @@ aside{flex:1 1 320px;max-width:440px;min-width:0}
   .grid{grid-template-columns:1fr 1fr;gap:22px 14px}
   #kinds label{flex-basis:130px}
 }
+.tip {
+  color: #4a5854;
+  font-size: 18px;
+  margin: -14px 0 28px;
+}
