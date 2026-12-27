@@ -32,6 +32,8 @@ interface Options {
   shape?: string;
   model?: string;
   engine?: string;
+  /** The Claude model that writes a film. */
+  writer?: string;
   speech?: string;
   style?: string;
   title?: string;
@@ -60,6 +62,8 @@ interface Progress {
   unpriced?: number;
   /** What filming the script will still cost. */
   ahead?: { seconds: number; usd: number };
+  /** The pictures that still have to be drawn, and what they cost. */
+  draw?: { names: string[]; usd: number };
   /** The file with what the steps made, see `Made`. */
   made?: string;
 }
@@ -124,8 +128,10 @@ interface FilmOffer {
   engines: { id: string; name: string; usd_second: number | null }[];
   languages: Record<string, string>;
   styles: string[];
-  /** What writing and drawing cost in earlier films. */
-  usual?: { films: number; claude: number; image: number } | null;
+  /** The Claude models that can write it, and what a usual film costs. */
+  writers?: { id: string; name: string; note: string; usd: number | null }[];
+  /** The size a character is drawn in. A place is drawn in 1K. */
+  sheet?: Size;
 }
 
 /** What the pod last said about itself: when it was awake, and its models. */
@@ -1119,6 +1125,8 @@ declare const supabase: {
     speech: HTMLSelectElement;
     style: HTMLSelectElement;
     engine: HTMLSelectElement;
+    writer: HTMLSelectElement;
+    model: HTMLSelectElement;
   }
 
   /** What the pod offers for films, or `null` if it cannot make any. */
@@ -1195,8 +1203,20 @@ declare const supabase: {
           (n[0].toUpperCase() + n.slice(1)).replace(/_/g, ' '),
         ]),
     ]);
-    const e = o && o.engines.filter((y) => y.id === x.engine.value)[0];
-    estimate(e ? e.usd_second : null);
+    choices(
+      x.writer,
+      ((o && o.writers) || []).map((w) => [
+        w.id,
+        w.name +
+          (w.note ? ', ' + w.note : '') +
+          (w.usd ? ', about ' + money(w.usd) + ' a film' : ''),
+      ]),
+    );
+    choices(
+      x.model,
+      models().map((m) => [m.id, m.name + ', ' + each(m, o)]),
+    );
+    estimate();
     const go = need<HTMLButtonElement>('#film-go');
     if (go.textContent !== 'Sending') go.disabled = !!S.studio && !o;
     if (S.studio && S.studio.seen_at && !o)
@@ -1204,25 +1224,40 @@ declare const supabase: {
         'This studio cannot make films yet. Update it and start it again.';
   }
 
+  /** The price of one picture: a place, up to a character's large sheet. */
+  function each(m: Model, o: FilmOffer | null) {
+    const a = m.usd['1K'];
+    const b = m.usd[(o && o.sheet) || '1K'];
+    if (!a || !b) return 'price not known';
+    return money(a) === money(b)
+      ? money(a) + ' each'
+      : money(a) + ' to ' + money(b) + ' each';
+  }
+
   /**
-   * Writes what a film will cost beside the form: Claude, pictures and
-   * filming. The first two are what earlier films cost, because how much
-   * Claude will read and write is only known afterwards.
-   * @param second The price of one second of film, if it is known.
+   * Writes what a film will cost beside the form, for the models chosen in it.
+   * Claude is what earlier films would have cost with that model, because how
+   * much it will read and write is only known afterwards.
    */
-  function estimate(second: number | null) {
-    const box = need('#film-price');
-    const d = script(need<HTMLTextAreaElement>('#film [name=story]').value);
-    const usual = films()?.usual;
+  function estimate() {
+    const x = need<HTMLFormElement>('#film').elements as FilmFields;
+    const o = films();
+    const d = script(x.story.value);
+    const engine = o?.engines.filter((e) => e.id === x.engine.value)[0];
+    const writer = o?.writers?.filter((w) => w.id === x.writer.value)[0];
+    const model = models().filter((m) => m.id === x.model.value)[0];
+    const second = engine && engine.usd_second;
     const film = second && d && d.seconds ? second * d.seconds : null;
     const rows: [string, string][] = [
       [
-        'Claude, writing and planning',
-        usual ? 'usually ' + money(usual.claude) : 'shown as it is spent',
+        'Claude, writing and checking',
+        writer && writer.usd
+          ? 'about ' + money(writer.usd)
+          : 'shown as it is spent',
       ],
       [
-        'Pictures',
-        usual ? 'usually ' + money(usual.image) : 'shown as it is spent',
+        'Pictures of places and characters',
+        model ? each(model, o) : 'shown as it is spent',
       ],
       [
         d && d.seconds ? 'Filming, ' + d.seconds + ' seconds' : 'Filming',
@@ -1233,19 +1268,26 @@ declare const supabase: {
             : 'price not known',
       ],
     ];
-    if (film && usual)
+    if (film && writer && writer.usd)
       rows.push([
-        'Together',
-        'about ' + money(film + usual.claude + usual.image),
+        'Together, without pictures',
+        'about ' + money(film + writer.usd),
       ]);
-    box.replaceChildren(table(rows));
+    need('#film-price').replaceChildren(
+      table(rows),
+      el(
+        'p',
+        'hint',
+        'The studio draws one picture for every place, character and important thing that you add no picture of. After the plan, the film page lists them.',
+      ),
+    );
   }
 
   /** Rows of a name and a price. The last one is bold if it is a total. */
   function table(rows: [string, string][]) {
     const t = el('dl', 'costs');
     rows.forEach(([a, b]) => {
-      const total = a === 'Together' || a === 'Spent so far';
+      const total = a.startsWith('Together') || a === 'Spent so far';
       add(
         t,
         add(el('div', total ? 'total' : ''), el('dt', '', a), el('dd', '', b)),
@@ -1352,6 +1394,8 @@ declare const supabase: {
       go.disabled = true;
       go.textContent = 'Sending';
       const opt: Options = { shape: x.shape.value, engine: x.engine.value };
+      if (x.writer.value) opt.writer = x.writer.value;
+      if (x.model.value) opt.model = x.model.value;
       if (x.speech.value) opt.speech = x.speech.value;
       if (x.style.value) opt.style = x.style.value;
       if (d && d.title) opt.title = d.title;
@@ -1552,7 +1596,7 @@ declare const supabase: {
   function spending(j: Job) {
     const p = j.progress;
     const names: Record<string, string> = {
-      claude: 'Claude, writing and planning',
+      claude: 'Claude, writing and checking',
       image: 'Pictures',
       video: 'Filming',
       audio: 'Voices',
@@ -1562,6 +1606,19 @@ declare const supabase: {
     );
     rows.push(['Spent so far', j.usd ? money(+j.usd) : 'Nothing yet']);
     const box = add(el('div', 'spending'), el('h2', '', 'Cost'), table(rows));
+    if (p && p.draw)
+      add(
+        box,
+        el(
+          'p',
+          'hint',
+          'Still to draw: ' +
+            p.draw.names.join(', ') +
+            '. About ' +
+            money(p.draw.usd) +
+            ' together.',
+        ),
+      );
     if (p && p.ahead)
       add(
         box,
