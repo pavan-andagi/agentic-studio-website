@@ -54,6 +54,23 @@ interface Progress {
   note: string;
   stages: Step[];
   usd?: number;
+  /** What was spent, for each kind: `claude`, `image`, `video`, `audio`. */
+  costs?: Record<string, number>;
+  /** Calls whose price the studio does not know. */
+  unpriced?: number;
+  /** What filming the script will still cost. */
+  ahead?: { seconds: number; usd: number };
+  /** The file with what the steps made, see `Made`. */
+  made?: string;
+}
+
+/**
+ * What the steps of a film have made so far. `words` holds, for each step, the
+ * texts by title, the newest last.
+ */
+interface Made {
+  words: Record<string, Record<string, string>>;
+  pictures: { stage: string; name: string; path: string }[];
 }
 
 /**
@@ -107,6 +124,8 @@ interface FilmOffer {
   engines: { id: string; name: string; usd_second: number | null }[];
   languages: Record<string, string>;
   styles: string[];
+  /** What writing and drawing cost in earlier films. */
+  usual?: { films: number; claude: number; image: number } | null;
 }
 
 /** What the pod last said about itself: when it was awake, and its models. */
@@ -170,6 +189,8 @@ declare const supabase: {
     sync: (() => void) | null;
     version: string;
     looked: number;
+    made: Record<string, Made>;
+    open: Record<string, boolean>;
   }
   const S: State = {
     user: null,
@@ -188,6 +209,8 @@ declare const supabase: {
     sync: null,
     version: '',
     looked: 0,
+    made: {},
+    open: {},
   };
 
   /* ---- small helpers ---------------------------------------------- */
@@ -1104,16 +1127,25 @@ declare const supabase: {
   }
 
   /**
-   * Is this text a finished script? Then it says how many shots it has and
-   * its title. Anything else is a story in words, and gives `null`.
+   * Is this text a finished script? Then it says how many shots and seconds it
+   * has, and its title. Anything else is a story in words, and gives `null`.
    */
-  function script(text: string): { shots: number; title: string } | null {
+  function script(
+    text: string,
+  ): { shots: number; seconds: number; title: string } | null {
     if (text.trim()[0] !== '{') return null;
     try {
       const d = JSON.parse(text);
-      return Array.isArray(d.shots) && d.shots.length
-        ? { shots: d.shots.length, title: String(d.title || '').slice(0, 80) }
-        : null;
+      if (!Array.isArray(d.shots) || !d.shots.length) return null;
+      return {
+        shots: d.shots.length,
+        seconds: d.shots.reduce(
+          (sum: number, x: { duration?: unknown }) =>
+            sum + (Number(x && x.duration) || 0),
+          0,
+        ),
+        title: String(d.title || '').slice(0, 80),
+      };
     } catch {
       return null;
     }
@@ -1164,15 +1196,62 @@ declare const supabase: {
         ]),
     ]);
     const e = o && o.engines.filter((y) => y.id === x.engine.value)[0];
-    need('#film-price').textContent =
-      (e && e.usd_second
-        ? 'About ' + money(e.usd_second) + ' for each second of film. '
-        : '') + 'No shot is filmed before you approve.';
+    estimate(e ? e.usd_second : null);
     const go = need<HTMLButtonElement>('#film-go');
     if (go.textContent !== 'Sending') go.disabled = !!S.studio && !o;
     if (S.studio && S.studio.seen_at && !o)
       need('#film-error').textContent =
         'This studio cannot make films yet. Update it and start it again.';
+  }
+
+  /**
+   * Writes what a film will cost beside the form: Claude, pictures and
+   * filming. The first two are what earlier films cost, because how much
+   * Claude will read and write is only known afterwards.
+   * @param second The price of one second of film, if it is known.
+   */
+  function estimate(second: number | null) {
+    const box = need('#film-price');
+    const d = script(need<HTMLTextAreaElement>('#film [name=story]').value);
+    const usual = films()?.usual;
+    const film = second && d && d.seconds ? second * d.seconds : null;
+    const rows: [string, string][] = [
+      [
+        'Claude, writing and planning',
+        usual ? 'usually ' + money(usual.claude) : 'shown as it is spent',
+      ],
+      [
+        'Pictures',
+        usual ? 'usually ' + money(usual.image) : 'shown as it is spent',
+      ],
+      [
+        d && d.seconds ? 'Filming, ' + d.seconds + ' seconds' : 'Filming',
+        film
+          ? 'about ' + money(film)
+          : second
+            ? money(second) + ' a second'
+            : 'price not known',
+      ],
+    ];
+    if (film && usual)
+      rows.push([
+        'Together',
+        'about ' + money(film + usual.claude + usual.image),
+      ]);
+    box.replaceChildren(table(rows));
+  }
+
+  /** Rows of a name and a price. The last one is bold if it is a total. */
+  function table(rows: [string, string][]) {
+    const t = el('dl', 'costs');
+    rows.forEach(([a, b]) => {
+      const total = a === 'Together' || a === 'Spent so far';
+      add(
+        t,
+        add(el('div', total ? 'total' : ''), el('dt', '', a), el('dd', '', b)),
+      );
+    });
+    return t;
   }
 
   /**
@@ -1245,6 +1324,7 @@ declare const supabase: {
       S.words.film = x.story.value;
       err.textContent = '';
       read();
+      offerFilm();
     });
     f.addEventListener('change', offerFilm);
     f.addEventListener('submit', (e) => {
@@ -1362,36 +1442,151 @@ declare const supabase: {
         more:
           'It happened at "' +
           step +
-          '". What you approved is kept. The dashboard shows what went wrong.',
+          '". ' +
+          (p.note
+            ? 'The studio says: ' + p.note.replace(/\.$/, '') + '. '
+            : '') +
+          'What you approved is kept.',
         look: 'bad',
       };
     if (p.state === 'stopped')
       return {
         text: 'Stopped',
-        more: 'What you approved is kept. Continue whenever you like.',
+        more:
+          (p.note === 'restarted'
+            ? 'The pod or the studio was restarted while it worked on "' +
+              step +
+              '". That step starts again.'
+            : 'You stopped it.') +
+          ' What you approved is kept. Press Continue when you are ready.',
         look: '',
       };
     return {
       text: 'Working on: ' + step,
-      more: 'You can close this page. It goes on by itself.',
+      more:
+        (p.note ? 'Right now: ' + p.note + '. ' : '') +
+        'You can close this page. It goes on by itself.',
       look: '',
     };
   }
 
-  /** The list of steps of a film, with a word on how far each one is. */
+  /**
+   * Fetches what the steps of a film have made, once for every new version of
+   * it. It is a private file, like the pictures.
+   */
+  function fetchMade(j: Job): Promise<void> {
+    const path = j.progress && j.progress.made;
+    if (!path || S.made[path]) return Promise.resolve();
+    return db.storage
+      .from('results')
+      .download(path)
+      .then((r) => ok(r).text())
+      .then((text) => {
+        const m: Made = JSON.parse(text);
+        return sign(m.pictures.map((x) => x.path)).then(() => {
+          S.made[path] = m;
+        });
+      });
+  }
+
+  /**
+   * The steps of a film. One that has made something can be opened to see it;
+   * the one being worked on is open from the start.
+   */
   function steps(j: Job) {
     const ul = el('ol', 'steps');
     const words = { done: 'Done', now: 'Now', later: '', skipped: '' };
-    ((j.progress && j.progress.stages) || []).forEach((s) => {
-      if (s.is === 'skipped') return;
-      const li = add(
-        el('li', s.is, STEP[s.id] || s.id),
-        el('span', '', words[s.is]),
-      );
+    const p = j.progress;
+    const made = p && p.made ? S.made[p.made] : undefined;
+    /* The newest step that has something to show opens by itself. */
+    const has = (id: string) =>
+      !!made && (!!made.words[id] || made.pictures.some((x) => x.stage === id));
+    const list = ((p && p.stages) || []).filter(
+      (s) => s.is !== 'skipped' || has(s.id),
+    );
+    const newest = list.filter((s) => has(s.id)).pop();
+    list.forEach((s) => {
+      const li = el('li', s.is);
       if (s.is === 'now') li.setAttribute('aria-current', 'step');
+      const name = el('b', '', STEP[s.id] || s.id);
+      const word = el('span', '', s.is === 'skipped' ? 'Yours' : words[s.is]);
       add(ul, li);
+      if (!made || !has(s.id)) return add(li, add(el('div'), name, word));
+      const d = el('details');
+      const key = j.id + s.id;
+      d.open = key in S.open ? S.open[key] : s === newest;
+      d.addEventListener('toggle', () => {
+        S.open[key] = d.open;
+      });
+      add(li, add(d, add(el('summary'), name, word), result(made, s.id)));
     });
     return ul;
+  }
+
+  /** What one step made: its pictures, then its texts, the newest first. */
+  function result(made: Made, id: string) {
+    const box = el('div', 'result');
+    const row = el('div', 'faces');
+    made.pictures
+      .filter((x) => x.stage === id && link(x.path))
+      .forEach((x) => {
+        const i = el('img');
+        i.src = link(x.path);
+        i.alt = x.name;
+        i.loading = 'lazy';
+        add(row, add(el('figure'), i, el('figcaption', '', x.name)));
+      });
+    if (row.childNodes.length) add(box, row);
+    Object.entries(made.words[id] || {})
+      .reverse()
+      .forEach(([name, text], n) => {
+        const pre = el('p', 'made', text);
+        if (!n) return add(box, pre);
+        const d = el('details', 'older');
+        add(box, add(d, el('summary', '', 'Before that: ' + name), pre));
+      });
+    return box;
+  }
+
+  /** What a film has cost, for each kind, and what filming will add. */
+  function spending(j: Job) {
+    const p = j.progress;
+    const names: Record<string, string> = {
+      claude: 'Claude, writing and planning',
+      image: 'Pictures',
+      video: 'Filming',
+      audio: 'Voices',
+    };
+    const rows: [string, string][] = Object.entries((p && p.costs) || {}).map(
+      ([k, usd]) => [names[k] || k, money(usd)],
+    );
+    rows.push(['Spent so far', j.usd ? money(+j.usd) : 'Nothing yet']);
+    const box = add(el('div', 'spending'), el('h2', '', 'Cost'), table(rows));
+    if (p && p.ahead)
+      add(
+        box,
+        el(
+          'p',
+          'hint',
+          'Filming these ' +
+            p.ahead.seconds +
+            ' seconds will add about ' +
+            money(p.ahead.usd) +
+            ', after you approve.',
+        ),
+      );
+    if (p && p.unpriced)
+      add(
+        box,
+        el(
+          'p',
+          'hint',
+          p.unpriced +
+            (p.unpriced === 1 ? ' call has' : ' calls have') +
+            ' no known price, so the real total is higher.',
+        ),
+      );
+    return box;
   }
 
   /** The page of one film: its newest picture, its steps and its buttons. */
@@ -1411,18 +1606,19 @@ declare const supabase: {
     const box = el('p', 'state ' + s.look);
     box.setAttribute('role', 'status');
     add(side, add(box, el('b', '', s.text), document.createTextNode(s.more)));
-    add(side, steps(j), actions(j));
-    add(
-      side,
-      el(
-        'p',
-        'meta',
-        'Film, ' +
-          day(j.created_at) +
-          (j.usd ? ', spent so far ' + money(+j.usd) : ''),
-      ),
-    );
+    add(side, actions(j), steps(j), spending(j));
+    add(side, el('p', 'meta', 'Film, ' + day(j.created_at)));
     view.replaceChildren(add(el('div', 'item'), left, side));
+    const path = j.progress && j.progress.made;
+    if (path && !S.made[path])
+      fetchMade(j).then(
+        () => {
+          if (S.route === 'item-' + j.id) draw();
+        },
+        () => {
+          add(side, el('p', 'error', 'The results of the steps did not load.'));
+        },
+      );
   }
 
   /* ---- one piece of work ------------------------------------------------ */
