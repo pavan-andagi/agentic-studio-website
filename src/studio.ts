@@ -305,7 +305,7 @@ declare const supabase: {
    * if there were none.
    */
   function title(j: Job): string {
-    if (j.promt) return j.prompt;
+    if (j.prompt) return j.prompt;
     if (j.kind === 'swap') return 'A new character';
     if (j.kind === 'swapkeep') return 'Same outfit, new person';
     if (j.kind === 'propose') return 'Prompt from a picture';
