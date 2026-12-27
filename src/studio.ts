@@ -60,6 +60,8 @@ interface Progress {
   unpriced?: number;
   /** What filming the script will still cost. */
   ahead?: { seconds: number; usd: number };
+  /** The pictures that still have to be drawn, and what they cost. */
+  draw?: { names: string[]; usd: number };
   /** The file with what the steps made, see `Made`. */
   made?: string;
 }
@@ -124,8 +126,16 @@ interface FilmOffer {
   engines: { id: string; name: string; usd_second: number | null }[];
   languages: Record<string, string>;
   styles: string[];
-  /** What writing and drawing cost in earlier films. */
-  usual?: { films: number; claude: number; image: number } | null;
+  /**
+   * What writing and drawing cost in earlier films. `image` is all pictures of
+   * a usual film together, `each` the price of one.
+   */
+  usual?: {
+    films: number;
+    claude: number;
+    image: number;
+    each?: number;
+  } | null;
 }
 
 /** What the pod last said about itself: when it was awake, and its models. */
@@ -1221,8 +1231,12 @@ declare const supabase: {
         usual ? 'usually ' + money(usual.claude) : 'shown as it is spent',
       ],
       [
-        'Pictures',
-        usual ? 'usually ' + money(usual.image) : 'shown as it is spent',
+        'Pictures of places and characters',
+        usual && usual.each
+          ? money(usual.each) + ' each'
+          : usual
+            ? 'usually ' + money(usual.image)
+            : 'shown as it is spent',
       ],
       [
         d && d.seconds ? 'Filming, ' + d.seconds + ' seconds' : 'Filming',
@@ -1238,7 +1252,14 @@ declare const supabase: {
         'Together',
         'about ' + money(film + usual.claude + usual.image),
       ]);
-    box.replaceChildren(table(rows));
+    box.replaceChildren(
+      table(rows),
+      el(
+        'p',
+        'hint',
+        'The studio draws one picture for every place, character and important thing that you add no picture of. After the plan, the film page lists them.',
+      ),
+    );
   }
 
   /** Rows of a name and a price. The last one is bold if it is a total. */
@@ -1562,6 +1583,19 @@ declare const supabase: {
     );
     rows.push(['Spent so far', j.usd ? money(+j.usd) : 'Nothing yet']);
     const box = add(el('div', 'spending'), el('h2', '', 'Cost'), table(rows));
+    if (p && p.draw)
+      add(
+        box,
+        el(
+          'p',
+          'hint',
+          'Still to draw: ' +
+            p.draw.names.join(', ') +
+            '. About ' +
+            money(p.draw.usd) +
+            ' together.',
+        ),
+      );
     if (p && p.ahead)
       add(
         box,
