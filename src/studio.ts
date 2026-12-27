@@ -37,6 +37,21 @@ interface Options {
   speech?: string;
   style?: string;
   title?: string;
+  /** `picture` when the film starts from one picture instead of a story. */
+  start?: string;
+  /** `free` for the models on the pod's own graphics card. */
+  tier?: string;
+  /** Where to end: only pictures, a film, or a film with sound. */
+  until?: string;
+  /** Where camera moves come from: a Blender drawing, or the words. */
+  moves?: string;
+  /** How much Claude checks before the owner sees it. */
+  review?: string;
+  /** The size it is filmed in, and the size it is enlarged to. */
+  detail?: string;
+  finish?: string;
+  seconds?: number;
+  fps?: number;
 }
 
 /** One of the nine steps a film goes through, and how far it is. */
@@ -166,7 +181,24 @@ interface Model {
 
 /** What the pod offers for a film: who films it, languages and looks. */
 interface FilmOffer {
-  engines: { id: string; name: string; usd_second: number | null }[];
+  engines: {
+    id: string;
+    name: string;
+    usd_second: number | null;
+    /** `blender`, `words` or both. */
+    moves?: string[];
+  }[];
+  /** The models on the pod itself, or `null` if there are none. */
+  free?: { moves: string[] } | null;
+  /** Can it enlarge a film to 1080p or 4K? */
+  enlarge?: boolean;
+  /** Is ComfyUI running? Free models and enlarging need it. */
+  gpu?: boolean;
+  outs?: string[];
+  sizes?: string[];
+  seconds?: number[];
+  fps?: number[];
+  usual?: { size: string; seconds: number; fps: number; review: string };
   languages: Record<string, string>;
   styles: string[];
   /** The Claude models that can write it, and what a usual film costs. */
@@ -1175,7 +1207,51 @@ declare const supabase: {
     engine: HTMLSelectElement;
     writer: HTMLSelectElement;
     model: HTMLSelectElement;
+    start: RadioNodeList;
+    tier: RadioNodeList;
+    one: HTMLInputElement;
+    until: HTMLSelectElement;
+    moves: HTMLSelectElement;
+    review: HTMLSelectElement;
+    detail: HTMLSelectElement;
+    finish: HTMLSelectElement;
+    seconds: HTMLSelectElement;
+    fps: HTMLSelectElement;
   }
+
+  /** What a film can end as: its name in the list, and what that means. */
+  const OUT: Record<string, [string, string]> = {
+    images: [
+      'Only the pictures, no film',
+      'The studio draws the pictures of the shots. Nothing is filmed.',
+    ],
+    clips: ['The film, without sound', 'Filmed and joined together.'],
+    finish: [
+      'The film with the look on it',
+      'The colours and texture of the look are put on the finished shots.',
+    ],
+    render: [
+      'The film with the look and titles',
+      'Titles and captions are drawn over the finished shots.',
+    ],
+    audio: [
+      'The whole film, with sound',
+      'With a voice, music and background sounds.',
+    ],
+  };
+
+  /** How much Claude checks: its name in the list, and what that means. */
+  const CHECK: Record<string, [string, string]> = {
+    manual: ['Only before paying', 'You check every step yourself.'],
+    plan: [
+      'The plan of the shots too',
+      'Before anything is drawn, Claude changes shots that the video model could not make. One extra question to Claude.',
+    ],
+    ai: [
+      'The plan and every picture',
+      'Claude also compares each picture with its description, and has wrong ones drawn again. One extra question for every picture.',
+    ],
+  };
 
   /** What the pod offers for films, or `null` if it cannot make any. */
   function films(): FilmOffer | null {
@@ -1207,8 +1283,15 @@ declare const supabase: {
     }
   }
 
-  /** Fills a list with choices, and keeps the one that was chosen. */
-  function choices(s: HTMLSelectElement, list: [string, string][]) {
+  /**
+   * Fills a list with choices, and keeps the one that was chosen.
+   * @param first Which one is chosen while nobody has.
+   */
+  function choices(
+    s: HTMLSelectElement,
+    list: [string, string][],
+    first?: string | null,
+  ) {
     const was = s.value;
     const same = list.map((x) => x.join()).join('|');
     if (s.getAttribute('data-list') === same) return;
@@ -1219,29 +1302,77 @@ declare const supabase: {
       o.value = x[0];
       add(s, o);
     });
-    if (list.some((x) => x[0] === was)) s.value = was;
+    const has = (v?: string | null) => list.some((x) => x[0] === v);
+    if (has(was) && was) s.value = was;
+    else if (has(first)) s.value = first!;
   }
 
-  /** Puts the pod's engines, languages and looks into the video form. */
+  /** Can this engine start from a picture, or only follow a drawing? */
+  function fromPicture(e: FilmOffer['engines'][0]) {
+    return !!e.moves && e.moves.includes('words');
+  }
+
+  /**
+   * Puts what the pod offers into the video form, and hides what would change
+   * nothing with the other choices: a free film has no paid model to choose,
+   * and a film without shots has no camera.
+   */
   function offerFilm() {
     const f = find<HTMLFormElement>('#film');
     if (!f) return;
     const x = f.elements as FilmFields;
     const o = films();
+    const hide = (id: string, off: boolean) => {
+      need('#' + id).hidden = off;
+    };
+    const usual = o && o.usual;
+
+    /* A studio that was not updated yet sends none of the newer choices. */
+    hide('more', !usual);
+    hide('until-row', !usual);
+    hide('tier-row', !o || !o.free || !o.engines.length);
+    if (o && !o.free) x.tier.value = 'paid';
+    if (o && o.free && !o.engines.length) x.tier.value = 'free';
+    const free = x.tier.value === 'free';
+    hide(
+      'start-row',
+      !o || !usual || !(o.free || o.engines.some((e) => fromPicture(e))),
+    );
+    if (need('#start-row').hidden) x.start.value = 'story';
+    const one = x.start.value === 'picture';
+    need('#story-label').textContent = one
+      ? 'What should move?'
+      : 'What happens?';
+    x.story.placeholder = one
+      ? 'The camera moves slowly closer. The lantern flickers in the wind.'
+      : 'A giant, as high as a mountain, kneels before a queen by a river. The camera flies round him to his shoulder. Two shots, about 15 seconds.';
+    hide('cast-row', one);
+    hide('writer-row', one);
+    need('#step-one').replaceChildren(
+      el('b', '', one ? '1. The studio prepares.' : '1. The studio writes.'),
+      one
+        ? ' Your picture, and your words for the video model.'
+        : ' Idea, plan, script and characters.',
+    );
+    hide('one-row', !one);
+    need('#tier-hint').textContent = !free
+      ? ''
+      : o && !o.gpu
+        ? 'The free models need ComfyUI, and it is not running on the pod now.'
+        : 'Costs only the pod and Claude. It is slower, and the characters do not speak.';
+
     choices(
       x.engine,
-      (o ? o.engines : []).map((e) => [
-        e.id,
-        e.name +
-          (e.usd_second ? ', about ' + money(e.usd_second) + ' a second' : ''),
-      ]),
+      (o ? o.engines : [])
+        .filter((e) => !one || fromPicture(e))
+        .map((e) => [
+          e.id,
+          e.name +
+            (e.usd_second
+              ? ', about ' + money(e.usd_second) + ' a second'
+              : ''),
+        ]),
     );
-    const speaks = o ? Object.entries(o.languages) : [];
-    choices(x.speech, [
-      ['', 'No'],
-      ...speaks.map(([id, name]): [string, string] => [id, 'Yes, in ' + name]),
-    ]);
-    need('#speech-row').hidden = !speaks.length;
     choices(x.style, [
       ['', 'Like a real film'],
       ...(o ? o.styles : [])
@@ -1251,6 +1382,27 @@ declare const supabase: {
           (n[0].toUpperCase() + n.slice(1)).replace(/_/g, ' '),
         ]),
     ]);
+    choices(
+      x.until,
+      ((o && o.outs) || [])
+        .filter(
+          (u) =>
+            OUT[u] &&
+            (x.style.value || (u !== 'finish' && u !== 'render')) &&
+            !(one && u === 'images'),
+        )
+        .map((u) => [u, OUT[u][0]]),
+      'audio',
+    );
+    need('#until-hint').textContent = (OUT[x.until.value] || ['', ''])[1];
+    const still = x.until.value === 'images';
+
+    const speaks = o && !free && !one ? Object.entries(o.languages) : [];
+    choices(x.speech, [
+      ['', 'No'],
+      ...speaks.map(([id, name]): [string, string] => [id, 'Yes, in ' + name]),
+    ]);
+    hide('speech-row', !speaks.length || still);
     choices(
       x.writer,
       ((o && o.writers) || []).map((w) => [
@@ -1264,6 +1416,94 @@ declare const supabase: {
       x.model,
       models().map((m) => [m.id, m.name + ', ' + each(m, o)]),
     );
+    hide('model-row', one);
+    hide('engine-row', still);
+    hide('paid-row', free || (one && still));
+
+    /* ---- more choices ---- */
+    const by = free
+      ? o && o.free
+      : o && o.engines.filter((e) => e.id === x.engine.value)[0];
+    const moves = ((by && by.moves) || []).filter((m) => !one || m === 'words');
+    choices(
+      x.moves,
+      moves.map((m) => [
+        m,
+        m === 'blender'
+          ? 'A drawing in Blender that you see first'
+          : 'The words of the script',
+      ]),
+    );
+    hide('moves-row', still || one || !moves.length);
+    const name = free ? 'The free model' : (by as { name?: string })?.name;
+    need('#moves-hint').textContent =
+      x.moves.value === 'blender'
+        ? 'The film follows the drawing.' +
+          (moves.length < 2 ? ' ' + name + ' always needs one.' : '')
+        : 'The video model reads the move and decides itself.' +
+          (moves.length < 2 ? ' ' + name + ' cannot follow a drawing.' : '');
+    choices(
+      x.review,
+      Object.keys(CHECK)
+        .filter((k) => !(still && k === 'plan'))
+        .map((k) => [
+          k,
+          k === 'manual' && (free || still) ? 'Nothing extra' : CHECK[k][0],
+        ]),
+      usual && usual.review,
+    );
+    need('#review-hint').textContent = (CHECK[x.review.value] || ['', ''])[1];
+    hide('review-row', one);
+
+    const wide = x.shape.value === 'wide';
+    const quick = ['Draft, quickest', 'Medium', 'Full, slowest'];
+    const sizes = (o && o.sizes) || [];
+    choices(
+      x.detail,
+      sizes.map((z, i) => [
+        z,
+        (wide ? z.split('x').reverse() : z.split('x')).join(' × ') +
+          (sizes.length === 3 ? ', ' + quick[i].toLowerCase() : ''),
+      ]),
+      usual && usual.size,
+    );
+    const enlarge = !!(o && o.enlarge && o.gpu);
+    choices(x.finish, [
+      ['', 'As filmed'],
+      ...(enlarge
+        ? ([
+            ['1080p', '1080p'],
+            ['4k', '4K, takes very long'],
+          ] as [string, string][])
+        : []),
+    ]);
+    need('#finish-hint').textContent =
+      o && !still && !enlarge
+        ? '1080p and 4K need ComfyUI, and it is not running on the pod now.'
+        : '';
+    if (o && !o.enlarge) need('#finish-hint').textContent = '';
+    hide('film-size', still);
+    need('#seconds-label').textContent = one ? 'How long?' : 'Longest shot';
+    /* One picture is one shot of this length, so it starts with the short,
+       cheap one. Otherwise it is only a limit. */
+    if (x.seconds.getAttribute('data-for') !== x.start.value) {
+      x.seconds.setAttribute('data-for', x.start.value);
+      x.seconds.removeAttribute('data-list');
+      x.seconds.replaceChildren();
+    }
+    choices(
+      x.seconds,
+      ((o && o.seconds) || []).map((n) => [String(n), n + ' seconds']),
+      one ? '5' : usual && String(usual.seconds),
+    );
+    hide('film-time', still);
+    choices(
+      x.fps,
+      ((o && o.fps) || []).map((n) => [String(n), String(n)]),
+      usual && String(usual.fps),
+    );
+    hide('fps-row', !free);
+
     estimate();
     const go = need<HTMLButtonElement>('#film-go');
     if (go.textContent !== 'Sending') go.disabled = !!S.studio && !o;
@@ -1294,29 +1534,38 @@ declare const supabase: {
     const engine = o?.engines.filter((e) => e.id === x.engine.value)[0];
     const writer = o?.writers?.filter((w) => w.id === x.writer.value)[0];
     const model = models().filter((m) => m.id === x.model.value)[0];
+    const free = x.tier.value === 'free';
+    const still = x.until.value === 'images';
+    const one = x.start.value === 'picture';
     const second = engine && engine.usd_second;
-    const film = second && d && d.seconds ? second * d.seconds : null;
-    const rows: [string, string][] = [
-      [
+    const long = one ? Number(x.seconds.value) : d && d.seconds;
+    const film = second && long && !free && !still ? second * long : null;
+    const rows: [string, string][] = [];
+    /* A film from one picture has no idea, plan or script to write. */
+    if (!one)
+      rows.push([
         'Claude, writing and checking',
         writer && writer.usd
           ? 'about ' + money(writer.usd)
           : 'shown as it is spent',
-      ],
-      [
+      ]);
+    if (!one)
+      rows.push([
         'Pictures of places and characters',
-        model ? each(model, o) : 'shown as it is spent',
-      ],
-      [
-        d && d.seconds ? 'Filming, ' + d.seconds + ' seconds' : 'Filming',
-        film
-          ? 'about ' + money(film)
-          : second
-            ? money(second) + ' a second'
-            : 'price not known',
-      ],
-    ];
-    if (film && writer && writer.usd)
+        free ? 'free' : model ? each(model, o) : 'shown as it is spent',
+      ]);
+    if (!still)
+      rows.push([
+        long ? 'Filming, ' + long + ' seconds' : 'Filming',
+        free
+          ? 'free'
+          : film
+            ? 'about ' + money(film)
+            : second
+              ? money(second) + ' a second'
+              : 'price not known',
+      ]);
+    if (film && !one && writer && writer.usd)
       rows.push([
         'Together, without pictures',
         'about ' + money(film + writer.usd),
@@ -1326,7 +1575,9 @@ declare const supabase: {
       el(
         'p',
         'hint',
-        'The studio draws one picture for every place, character and important thing that you add no picture of. After the plan, the film page lists them.',
+        one
+          ? ''
+          : 'The studio draws one picture for every place, character and important thing that you add no picture of. After the plan, the film page lists them.',
       ),
     );
   }
@@ -1401,14 +1652,21 @@ declare const supabase: {
     x.story.value = S.words.film || '';
 
     function read() {
-      const d = script(x.story.value);
+      const d = x.start.value === 'picture' ? null : script(x.story.value);
+      need('#cast-hint').textContent =
+        "You don't have to add pictures. Without one, the studio draws the character." +
+        (d
+          ? ' To use your own picture for a shot, name it like the shot, such as "s01".'
+          : '');
       hint.className = 'hint' + (d ? ' good' : '');
       hint.textContent = d
         ? 'Finished script found: ' +
           d.shots +
           (d.shots === 1 ? ' shot' : ' shots') +
           '. It is filmed as written.'
-        : 'Write it in any language, or paste a finished script.';
+        : x.start.value === 'picture'
+          ? 'Write it in any language.'
+          : 'Write it in any language, or paste a finished script.';
     }
     x.story.addEventListener('input', () => {
       S.words.film = x.story.value;
@@ -1416,34 +1674,65 @@ declare const supabase: {
       read();
       offerFilm();
     });
-    f.addEventListener('change', offerFilm);
+    f.addEventListener('change', () => {
+      err.textContent = '';
+      read();
+      offerFilm();
+    });
+    x.one.addEventListener('change', () => preview(x.one));
     f.addEventListener('submit', (e) => {
       e.preventDefault();
       const text = x.story.value.trim();
-      const d = script(text);
-      const who = all('.who.full', box).map((w) => ({
-        file: need<HTMLInputElement>('input[type=file]', w).files![0],
-        name: need<HTMLInputElement>('input[type=text]', w).value.trim(),
-      }));
+      const one = x.start.value === 'picture';
+      const d = one ? null : script(text);
+      const own = x.one.files && x.one.files[0];
+      const who = one
+        ? own
+          ? [{ file: own, name: 'picture' }]
+          : []
+        : all('.who.full', box).map((w) => ({
+            file: need<HTMLInputElement>('input[type=file]', w).files![0],
+            name: need<HTMLInputElement>('input[type=text]', w).value.trim(),
+          }));
       const names = who.map((w) => w.name.toLowerCase());
+      const o = films();
+      const free = x.tier.value === 'free';
       err.textContent = !text
-        ? 'Say what happens in the film.'
-        : !d && text[0] === '{'
-          ? 'This looks like a script, but it cannot be read. Check that all of it was pasted.'
-          : !d && text.length > 7500
-            ? 'That is too long for an idea. Shorten it to about a page.'
-            : names.some((n) => !n)
-              ? 'Give every character a name.'
-              : new Set(names).size < names.length
-                ? 'Two characters have the same name.'
-                : '';
+        ? one
+          ? 'Say what should move in the picture.'
+          : 'Say what happens in the film.'
+        : one && !own
+          ? 'Add the picture the film starts on.'
+          : free && o && !o.gpu
+            ? 'Start ComfyUI on the pod, or choose the paid models.'
+            : !d && text[0] === '{'
+              ? 'This looks like a script, but it cannot be read. Check that all of it was pasted.'
+              : !d && text.length > 7500
+                ? 'That is too long for an idea. Shorten it to about a page.'
+                : names.some((n) => !n)
+                  ? 'Give every character a name.'
+                  : new Set(names).size < names.length
+                    ? 'Two characters have the same name.'
+                    : '';
       if (err.textContent) return;
       const go = need<HTMLButtonElement>('#film-go');
       go.disabled = true;
       go.textContent = 'Sending';
-      const opt: Options = { shape: x.shape.value, engine: x.engine.value };
+      const opt: Options = { shape: x.shape.value };
+      if (one) opt.start = 'picture';
+      if (free) opt.tier = 'free';
+      else {
+        opt.engine = x.engine.value;
+        if (x.model.value) opt.model = x.model.value;
+      }
       if (x.writer.value) opt.writer = x.writer.value;
-      if (x.model.value) opt.model = x.model.value;
+      if (x.until.value) opt.until = x.until.value;
+      if (x.moves.value) opt.moves = x.moves.value;
+      if (x.review.value) opt.review = x.review.value;
+      if (x.detail.value) opt.detail = x.detail.value;
+      if (x.finish.value) opt.finish = x.finish.value;
+      if (x.seconds.value) opt.seconds = +x.seconds.value;
+      if (free && x.fps.value) opt.fps = +x.fps.value;
       if (x.speech.value) opt.speech = x.speech.value;
       if (x.style.value) opt.style = x.style.value;
       if (d && d.title) opt.title = d.title;
@@ -1484,9 +1773,11 @@ declare const supabase: {
       return {
         text: 'Finished',
         more:
-          'Watch and download it in the studio dashboard, under "' +
-          (p ? p.project : '') +
-          '". Here on the website that comes next.',
+          j.options && j.options.until === 'images'
+            ? 'You asked for the pictures only. They are in the steps below.'
+            : 'Watch and download it in the studio dashboard, under "' +
+              (p ? p.project : '') +
+              '". Here on the website that comes next.',
         look: '',
       };
     if (j.status === 'failed')

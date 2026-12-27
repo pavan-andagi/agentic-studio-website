@@ -111,12 +111,19 @@
   <form id="film">
     <div class="cols">
       <div class="fields">
-        <label class="big"><span class="lbl">What happens?</span>
+        <fieldset class="segs" id="start-row"><legend>How do you start?</legend>
+          <label><input type="radio" name="start" value="story" checked><span>A story or a script</span></label>
+          <label><input type="radio" name="start" value="picture"><span>One picture that moves</span></label>
+        </fieldset>
+        <label class="big"><span class="lbl" id="story-label">What happens?</span>
           <textarea name="story" rows="7" maxlength="200000" placeholder="A giant, as high as a mountain, kneels before a queen by a river. The camera flies round him to his shoulder. Two shots, about 15 seconds."></textarea>
           <span class="hint" id="story-hint"></span></label>
-        <fieldset><legend class="lbl">Who is in it?</legend>
+        <fieldset id="cast-row"><legend class="lbl">Who is in it?</legend>
           <div class="cast" id="cast"></div>
-          <p class="hint">You don't have to add pictures. Without one, the studio draws the character.</p></fieldset>
+          <p class="hint" id="cast-hint"></p></fieldset>
+        <fieldset id="one-row" hidden><legend class="lbl">Your picture</legend>
+          <label class="drop"><input type="file" name="one" accept="image/jpeg,image/png,image/webp"><span>Add a picture</span><img alt="" hidden></label>
+          <p class="hint">The film starts exactly on this picture.</p></fieldset>
         <fieldset class="segs"><legend>Shape</legend>
           <label><input type="radio" name="shape" value="tall" checked><span>Tall, for phones</span></label>
           <label><input type="radio" name="shape" value="wide"><span>Wide, for screens</span></label>
@@ -127,19 +134,49 @@
           <label class="big"><span class="lbl">Look</span>
             <select name="style"></select></label>
         </div>
-        <label class="big"><span class="lbl">Written by</span>
+        <label class="big" id="until-row"><span class="lbl">What do you want at the end?</span>
+          <select name="until"></select>
+          <span class="hint" id="until-hint"></span></label>
+        <fieldset class="segs" id="tier-row"><legend>Which models?</legend>
+          <label><input type="radio" name="tier" value="paid" checked><span>Paid, quicker</span></label>
+          <label><input type="radio" name="tier" value="free"><span>Free, on the studio's own GPU</span></label>
+        </fieldset>
+        <p class="hint under" id="tier-hint"></p>
+        <label class="big" id="writer-row"><span class="lbl">Written by</span>
           <select name="writer"></select>
           <span class="hint">Claude thinks up the idea, the plan and the script, and checks the pictures.</span></label>
-        <div class="pair">
-          <label class="big"><span class="lbl">Drawn by</span>
+        <div class="pair" id="paid-row">
+          <label class="big" id="model-row"><span class="lbl">Drawn by</span>
             <select name="model"></select></label>
-          <label class="big"><span class="lbl">Filmed by</span>
+          <label class="big" id="engine-row"><span class="lbl">Filmed by</span>
             <select name="engine"></select></label>
         </div>
+        <details class="extra" id="more" open><summary>More choices</summary>
+          <div class="fields">
+            <label class="big" id="moves-row"><span class="lbl">Camera moves come from</span>
+              <select name="moves"></select>
+              <span class="hint" id="moves-hint"></span></label>
+            <label class="big" id="review-row"><span class="lbl">Checked by Claude</span>
+              <select name="review"></select>
+              <span class="hint" id="review-hint"></span></label>
+            <div class="pair" id="film-size">
+              <label class="big"><span class="lbl">Filmed in</span>
+                <select name="detail"></select></label>
+              <label class="big"><span class="lbl">Finished size</span>
+                <select name="finish"></select></label>
+            </div>
+            <p class="hint under" id="finish-hint"></p>
+            <div class="pair" id="film-time">
+              <label class="big"><span class="lbl" id="seconds-label">Longest shot</span>
+                <select name="seconds"></select></label>
+              <label class="big" id="fps-row"><span class="lbl">Pictures a second</span>
+                <select name="fps"></select></label>
+            </div>
+          </div></details>
       </div>
       <aside class="next">
         <h2>What happens next</h2>
-        <p><b>1. The studio writes.</b> Idea, plan, script and characters.</p>
+        <p id="step-one"></p>
         <p><b>2. You approve each step.</b> The film's page shows you what was made and asks. Approve it, or say what to change.</p>
         <p><b>3. It films the shots.</b> No shot is filmed before you approve.</p>
         <div id="film-price"></div>

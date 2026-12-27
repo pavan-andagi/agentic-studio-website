@@ -249,3 +249,9 @@ aside{flex:1 1 320px;max-width:440px;min-width:0}
   font-size: 30px;
   margin: -14px 0 28px;
 }
+
+/* More choices of a film */
+.extra>summary{color:var(--blue);font-weight:600;padding:8px 0;cursor:pointer}
+.extra>.fields{padding-top:22px}
+.hint.under{margin:-16px 0 0}
+.hint:empty{display:none}
