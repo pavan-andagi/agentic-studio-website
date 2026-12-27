@@ -83,6 +83,19 @@ interface Progress {
   ask?: string;
   /** The file with what the steps made, see `Made`. */
   made?: string;
+  /**
+   * The finished film in S3. `wait` while it is on its way there, `why` when
+   * that did not work.
+   */
+  film?: { key?: string; bytes?: number; wait?: boolean; why?: string };
+}
+
+/** The links to a finished film, from /api/film. They work for an hour. */
+interface Film {
+  watch: string;
+  download: string;
+  /** When they were made, to ask for new ones in time. */
+  at: number;
 }
 
 /**
@@ -270,6 +283,7 @@ declare const supabase: {
     version: string;
     looked: number;
     made: Record<string, Made>;
+    films: Record<string, Film>;
     open: Record<string, boolean>;
   }
   const S: State = {
@@ -290,6 +304,7 @@ declare const supabase: {
     version: '',
     looked: 0,
     made: {},
+    films: {},
     open: {},
   };
 
@@ -425,6 +440,7 @@ declare const supabase: {
    */
   function busy(j: Job) {
     if (j.status === 'queued') return true;
+    if (j.progress && j.progress.film && j.progress.film.wait) return true;
     if (j.status !== 'running') return false;
     if (j.kind !== 'film' || !j.progress || j.wish || answered(j)) return true;
     return j.progress.state === 'starting' || j.progress.state === 'working';
@@ -779,6 +795,26 @@ declare const supabase: {
         a,
         button('Download', 'dark', (b) => {
           save(j, b);
+        }),
+      );
+    if (j.kind === 'film' && j.progress && j.progress.film?.key)
+      add(
+        a,
+        button('Download the film', 'dark', (b) => {
+          b.disabled = true;
+          filmLinks(j)
+            .then((f) => {
+              /* The answer says "attachment", so the page stays open. */
+              location.href = f.download;
+            })
+            .catch((e: Error) => {
+              notice.textContent = e.message;
+              notice.className = 'notice bad';
+              notice.hidden = false;
+            })
+            .then(() => {
+              b.disabled = false;
+            });
         }),
       );
     if (j.kind === 'film' && j.status === 'running' && j.progress && !j.wish) {
@@ -1769,17 +1805,29 @@ declare const supabase: {
   function filmState(j: Job): { text: string; more: string; look: string } {
     const p = j.progress;
     const step = (p && p.stage && (STEP[p.stage] || p.stage)) || '';
-    if (j.status === 'done')
+    if (j.status === 'done') {
+      const f = (p && p.film) || {};
       return {
         text: 'Finished',
         more:
           j.options && j.options.until === 'images'
             ? 'You asked for the pictures only. They are in the steps below.'
-            : 'Watch and download it in the studio dashboard, under "' +
-              (p ? p.project : '') +
-              '". Here on the website that comes next.',
-        look: '',
+            : f.key
+              ? 'Your film is ready' +
+                (f.bytes ? ', ' + size(f.bytes) + '.' : '.')
+              : f.wait
+                ? 'It is on its way to your film storage. This takes a moment.'
+                : (f.why
+                    ? 'It could not be put into your film storage: ' +
+                      f.why +
+                      '. '
+                    : '') +
+                  'Watch and download it in the studio dashboard, under "' +
+                  (p ? p.project : '') +
+                  '".',
+        look: f.why ? 'bad' : '',
       };
+    }
     if (j.status === 'failed')
       return {
         text: 'Did not work',
@@ -2189,6 +2237,78 @@ declare const supabase: {
     return box;
   }
 
+  /** A file's size in words: "24 MB". */
+  function size(bytes: number) {
+    return bytes < 1e6
+      ? 'under 1 MB'
+      : bytes < 1e9
+        ? Math.round(bytes / 1e6) + ' MB'
+        : (bytes / 1e9).toFixed(1) + ' GB';
+  }
+
+  /**
+   * Asks this website's own server for the links to a finished film. They are
+   * kept for 50 minutes, a little less than they work.
+   * @param anew Ask even if there are links, because they stopped working.
+   */
+  async function filmLinks(j: Job, anew = false): Promise<Film> {
+    const old = S.films[j.id];
+    if (old && !anew && Date.now() - old.at < 3000000) return old;
+    const { data } = await db.auth.getSession();
+    const r = await fetch('/api/film?id=' + j.id, {
+      headers: {
+        Authorization: 'Bearer ' + (data.session?.access_token || ''),
+      },
+    });
+    const got = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(got.error || 'The film did not load.');
+    return (S.films[j.id] = { ...got, at: Date.now() });
+  }
+
+  /** The player of a finished film. Its picture stands there until it plays. */
+  function player(j: Job) {
+    const box = el('div');
+    const v = el('video', 'shown film');
+    const bad = el('p', 'error');
+    bad.setAttribute('role', 'alert');
+    v.controls = true;
+    v.playsInline = true;
+    v.preload = 'metadata';
+    v.setAttribute('aria-label', 'Your film');
+    if (link(j.thumb_path)) v.poster = link(j.thumb_path);
+    let tried = 0;
+    let at = 0;
+    v.addEventListener('timeupdate', () => {
+      if (v.currentTime) at = v.currentTime;
+    });
+    const load = (anew: boolean) =>
+      filmLinks(j, anew).then(
+        (f) => {
+          const on = !v.paused;
+          v.src = f.watch;
+          if (at) v.currentTime = at;
+          if (on) v.play().catch(() => {});
+        },
+        (e: Error) => {
+          bad.textContent = e.message;
+        },
+      );
+    /* A link that ran out in the middle of a film is replaced by a new one,
+       at the same second. If that fails too, something else is wrong. */
+    v.addEventListener('error', () => {
+      if (!v.getAttribute('src')) return;
+      if (Date.now() - tried < 60000) {
+        bad.textContent =
+          'The film did not load. Try again in a minute, or download it.';
+        return;
+      }
+      tried = Date.now();
+      load(true);
+    });
+    load(false);
+    return add(box, v, bad);
+  }
+
   /** The page of one film: its newest picture, its steps and its buttons. */
   function filmView(j: Job) {
     const left = el('div', 'show');
@@ -2197,7 +2317,8 @@ declare const supabase: {
     const p = j.progress;
     const m = p && p.made ? S.made[p.made] : undefined;
     const q = asking(j) && m && m.ask && m.ask.id === p!.ask ? m.ask : null;
-    if (link(j.thumb_path)) {
+    if (p && p.film && p.film.key) add(left, player(j));
+    else if (link(j.thumb_path)) {
       const i = el('img', 'shown');
       i.src = link(j.thumb_path);
       i.alt = 'The newest picture of this film';
@@ -2486,6 +2607,7 @@ declare const supabase: {
     const t = find<HTMLTextAreaElement>('textarea', view);
     /* Not under somebody's hands: a text half typed, a video playing. */
     const film = S.jobs.filter((x) => 'item-' + x.id === S.route)[0];
+    if (film && film.progress?.film?.key && find('.film', view)) return;
     const open = film && asking(film) && find('.ask', view);
     if (open && open.getAttribute('data-id') === film.progress!.ask) return;
     if (S.route.indexOf('item-') === 0 && t && t.value && !find('.ask', view))
@@ -2606,6 +2728,7 @@ declare const supabase: {
     S.jobs = [];
     S.links = {};
     S.words = {};
+    S.films = {};
     S.last = null;
     S.member = S.studio = null;
     S.seen = '';

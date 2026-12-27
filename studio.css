@@ -255,3 +255,6 @@ aside{flex:1 1 320px;max-width:440px;min-width:0}
 .extra>.fields{padding-top:22px}
 .hint.under{margin:-16px 0 0}
 .hint:empty{display:none}
+
+/* A finished film */
+.film{display:block;max-height:80vh;background:#000}
