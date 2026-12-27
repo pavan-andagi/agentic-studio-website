@@ -39,6 +39,8 @@ nav a[aria-current]{font-weight:700}
   font-weight:500}
 .notice.bad{background:var(--badbg);color:var(--bad)}
 
+.newer{display:block;width:100%;border:0;padding:12px 20px;font-weight:600;
+  background:var(--ink);color:#fff}
 .blue,.dark,.line{display:inline-flex;align-items:center;min-height:50px;
   padding:0 26px;border-radius:999px;font-weight:600;border:0}
 .blue{background:var(--blue);color:#fff}
@@ -152,6 +154,38 @@ aside{flex:1 1 320px;max-width:440px;min-width:0}
 .fold{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;
   overflow:hidden}
 .plainlink{border:0;background:none}
+.hint{display:block;margin:10px 0 0;color:var(--soft);font-size:16px}
+.hint.good{color:#1b6b45;font-weight:600}
+.pair{display:grid;gap:30px 20px;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+.cast{display:flex;flex-wrap:wrap;gap:16px}
+.who{width:140px;display:grid;gap:8px;align-content:start}
+.who .drop{height:160px;text-align:center;padding:10px;font-size:16px}
+.who .drop img{object-fit:cover;border-radius:14px}
+.who input[type=text]{width:100%;border:1.5px solid var(--line);
+  border-radius:10px;padding:9px 11px;font-size:16px;background:#fff}
+.who .plainlink{justify-self:start;padding:4px 0;font-size:15px}
+.next{background:var(--sky);border-radius:24px;padding:28px;display:grid;
+  gap:16px}
+.next p{margin:0}
+.next p b{display:block}
+.next .blue{justify-content:center;margin-top:6px}
+.asks{display:block;margin-top:28px;padding:18px 22px;border-radius:16px;
+  border:1.5px solid var(--ink);font-weight:600}
+.asks:hover{border-color:var(--blue);color:var(--blue)}
+.steps{list-style:none;margin:0;padding:0}
+.steps li{display:flex;align-items:baseline;gap:14px;padding:11px 0;
+  border-top:1.5px solid var(--hair);color:var(--soft)}
+.steps li:first-child{border-top:0}
+.steps span{margin-left:auto;font-size:15px}
+.steps .done{color:var(--ink)}
+.steps .now{color:var(--ink);font-weight:600}
+.steps .now span{color:var(--blue)}
+.state{margin:0;padding:18px 20px;border-radius:16px;background:var(--sky)}
+.state b{display:block;font-size:20px}
+.state.turn{background:var(--sand)}
+.state.bad{background:var(--badbg)}
+.tile small.turn{color:#8a4b08;font-weight:600}
 @media (max-width:560px){
   main{padding-top:20px}
   nav{margin-left:0;gap:0 20px;width:100%}
