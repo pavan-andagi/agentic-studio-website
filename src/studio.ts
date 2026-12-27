@@ -7,18 +7,35 @@
    database (setup/website.sql in the studio's repo), not by this file.
 
    Which picture models there are, and what they cost, comes from the pod
-   too, so a new model needs no change here. */
+   too, so a new model needs no change here.
+
+   How it runs: draw() shows a page, refresh() asks for news again and
+   again, repaint() puts the news on the page, and send() makes a job.
+   In VS Code, hold the mouse over any function name to read what it
+   does. */
+
+/**
+ * What a job makes. `describe`: a picture from words. `swap`: a new character.
+ * `swapkeep`: same outfit, new person. `change`: one thing changed. `propose`:
+ * read a picture and write its prompt.
+ */
 type Kind = 'describe' | 'swap' | 'swapkeep' | 'change' | 'propose';
+/** Where a job is: waiting, being made, finished, or did not work. */
 type Status = 'queued' | 'running' | 'done' | 'failed';
+/** Picture sizes. The page calls them Normal, Large and 4K. */
 type Size = '1K' | '2K' | '4K';
 
+/** The choices sent along with a job. The `?` means it may be left out. */
 interface Options {
   size?: Size;
   shape?: string;
   model?: string;
 }
 
-/* One row of the jobs table, as this page may read it. */
+/**
+ * One row of the jobs table, as this page may read it. The `| null` means the
+ * box can be empty, such as `result_path` before the picture is made.
+ */
 interface Job {
   id: string;
   created_at: string;
@@ -32,6 +49,11 @@ interface Job {
   error: string | null;
   usd: number | null;
 }
+
+/**
+ * What the page sends to create a job. The database fills in the rest: id,
+ * time, owner and status.
+ */
 interface NewJob {
   kind: Kind;
   prompt: string | null;
@@ -39,6 +61,11 @@ interface NewJob {
   source_path?: string | null;
   reference_path?: string | null;
 }
+
+/**
+ * A picture model the pod can use, with its price for each size. `usd_ref` is
+ * added for every picture sent along.
+ */
 interface Model {
   id: string;
   name: string;
@@ -46,14 +73,20 @@ interface Model {
   usd: Partial<Record<Size, number>>;
   usd_ref: number;
 }
+
+/** What the pod last said about itself: when it was awake, and its models. */
 interface Studio {
   seen_at: string | null;
   catalog: { image_models?: Model[] } | null;
 }
+
+/** What this account may do: is it allowed, and how many jobs a day. */
 interface Member {
   active: boolean;
   daily_limit: number;
 }
+
+/** The parts of an error that this page looks at. */
 interface Problem {
   message?: string;
   code?: string;
@@ -81,7 +114,10 @@ declare const supabase: {
     'id,created_at,kind,prompt,options,status,result_path,thumb_path,result_text,error,usd';
   const PAGE = 24;
 
-  /* Everything the page knows at this moment. */
+  /**
+   * Everything the page knows at this moment. There is one of these, called
+   * `S`, and every function reads from it or writes to it.
+   */
   interface State {
     user: { id: string } | null;
     member: Member | null;
@@ -116,18 +152,35 @@ declare const supabase: {
   };
 
   /* ---- small helpers ---------------------------------------------- */
+  /**
+   * Finds an element by its id. Stops with an error if it is missing.
+   * @param id The id, without the `#`.
+   */
   function byId(id: string): HTMLElement {
     const n = document.getElementById(id);
     if (!n) throw new Error('studio.html has no #' + id);
     return n;
   }
-  /* The first match, or null. `need` is for what must be there. */
+
+  /**
+   * Finds the first element that matches, or gives back `null`. For things
+   * that are only sometimes on the page.
+   * @param q What to look for, written like CSS: `'#go'` or `'.tip'`.
+   * @param root Where to look. The whole page if left out.
+   */
   function find<T extends Element = HTMLElement>(
     q: string,
     root: ParentNode = document,
   ): T | null {
     return root.querySelector<T>(q);
   }
+
+  /**
+   * Like `find`, but for things that must be there: it never gives back
+   * `null`, it stops with an error instead.
+   * @param q What to look for, written like CSS.
+   * @param root Where to look. The whole page if left out.
+   */
   function need<T extends Element = HTMLElement>(
     q: string,
     root: ParentNode = document,
@@ -136,9 +189,24 @@ declare const supabase: {
     if (!n) throw new Error('nothing on the page matches ' + q);
     return n;
   }
+
+  /**
+   * Finds every element that matches. An empty list if there are none.
+   * @param q What to look for, written like CSS.
+   * @param root Where to look. The whole page if left out.
+   */
   function all(q: string, root: ParentNode = document): HTMLElement[] {
     return Array.from(root.querySelectorAll<HTMLElement>(q));
   }
+
+  /**
+   * Makes a new element. It is not on the page until `add` puts it there.
+   * TypeScript knows the type from the tag: `el('img')` has `.src`, `el('p')`
+   * has not.
+   * @param tag The HTML tag, such as `'div'` or `'img'`.
+   * @param cls Its CSS class or classes.
+   * @param text The text inside it.
+   */
   function el<K extends keyof HTMLElementTagNameMap>(
     tag: K,
     cls = '',
@@ -149,6 +217,12 @@ declare const supabase: {
     if (text !== undefined && text !== null) n.textContent = text;
     return n;
   }
+
+  /**
+   * Puts elements inside another one, in order, and skips empty ones. That
+   * allows `add(box, maybe && something)`.
+   * @param parent The element they go into. It is also given back.
+   */
   function add<T extends Element>(
     parent: T,
     ...children: (Node | null | undefined)[]
@@ -158,6 +232,13 @@ declare const supabase: {
     });
     return parent;
   }
+
+  /**
+   * Makes a button that does something when clicked.
+   * @param text The words on it.
+   * @param cls Its look: `'blue'`, `'dark'` or `'line'`.
+   * @param fn What to do. It receives the button, so it can change it.
+   */
   function button(
     text: string,
     cls: string,
@@ -170,21 +251,41 @@ declare const supabase: {
     });
     return b;
   }
+
+  /**
+   * Changes the page: takes a `<template>` out of studio.html and puts a copy
+   * of it on the screen, in place of what was there.
+   * @param id The template's id, such as `'t-library'`.
+   */
   function show(id: string) {
     const t = byId(id) as HTMLTemplateElement;
     view.replaceChildren(t.content.cloneNode(true));
   }
+
+  /**
+   * Opens an answer from Supabase. Every answer holds `data` and `error`. If
+   * there is an error it is thrown, otherwise the data comes back.
+   */
   function ok<T>(r: { data: T; error: unknown }): NonNullable<T> {
     if (r.error) throw r.error;
     return r.data as NonNullable<T>;
   }
+
+  /** Writes a price: 0.0336 becomes `$0.04`. */
   function money(usd: number) {
     /* Up to the next cent: never cheaper than it turns out to be. */
     return '$' + (Math.ceil(usd * 100 - 0.01) / 100).toFixed(2);
   }
+
+  /** Is this job still waiting or being made? */
   function busy(j: Job) {
     return j.status === 'queued' || j.status === 'running';
   }
+
+  /**
+   * Writes a date the way the visitor's own language does, such as `December
+   * 26`.
+   */
   function day(t: string) {
     return new Date(t).toLocaleDateString(undefined, {
       day: 'numeric',
@@ -199,8 +300,12 @@ declare const supabase: {
     change: 'Picture, changed',
     propose: 'Prompt',
   };
+  /**
+   * The name to show for a job: the words that were typed, or a standard name
+   * if there were none.
+   */
   function title(j: Job): string {
-    if (j.prompt) return j.prompt;
+    if (j.promt) return j.promt;
     if (j.kind === 'swap') return 'A new character';
     if (j.kind === 'swapkeep') return 'Same outfit, new person';
     if (j.kind === 'propose') return 'Prompt from a picture';
@@ -208,6 +313,10 @@ declare const supabase: {
   }
 
   /* ---- is the studio awake? ----------------------------------------- */
+  /**
+   * Is the pod on? It leaves a note every 30 seconds. No note for two and a
+   * half minutes means it is off.
+   */
   function awake() {
     return !!(
       S.studio &&
@@ -215,11 +324,20 @@ declare const supabase: {
       Date.now() - new Date(S.studio.seen_at).getTime() < 150000
     );
   }
+
+  /**
+   * The picture models the pod offers. An empty list if it has never been on.
+   */
   function models(): Model[] {
     return (
       (S.studio && S.studio.catalog && S.studio.catalog.image_models) || []
     );
   }
+
+  /**
+   * Fills the coloured bar at the top: studio asleep, or account not allowed.
+   * Hides the bar when there is nothing to say.
+   */
   function tell() {
     let text = '';
     let bad = false;
@@ -239,6 +357,11 @@ declare const supabase: {
   }
 
   /* ---- reading ------------------------------------------------------ */
+  /**
+   * Asks Supabase for the newest jobs, the pod's note and this account's
+   * rights, all at the same time, and keeps the answers in `S`. It asks for
+   * one job more than it shows, to know if there are older ones.
+   */
   function load() {
     const n = Math.max(PAGE, S.jobs.length);
     return Promise.all([
@@ -263,8 +386,11 @@ declare const supabase: {
     });
   }
 
-  /* Files are private. Each is shown through a link good for an hour,
-     asked for again ten minutes before it ends. */
+  /**
+   * Gets links for private files. A link works for an hour. Links that still
+   * have ten minutes or more are used again.
+   * @param paths Where the files are in the `results` folder.
+   */
   function sign(paths: (string | null)[]): Promise<void> {
     const now = Date.now();
     const old = paths.filter((p): p is string => {
@@ -281,11 +407,17 @@ declare const supabase: {
         });
       });
   }
+
+  /** The link for a file that `sign` already fetched, or empty text. */
   function link(p: string | null) {
     return p && S.links[p] ? S.links[p].url : '';
   }
 
   /* ---- a piece of work, small --------------------------------------- */
+  /**
+   * The box shown in place of a picture that is not there: next in line,
+   * drawing, waiting for the studio, or what went wrong.
+   */
   function waiting(j: Job) {
     const w = el('div', 'wait' + (j.status === 'failed' ? ' bad' : ''));
     if (j.status === 'failed')
@@ -309,6 +441,11 @@ declare const supabase: {
       ),
     );
   }
+
+  /**
+   * One piece of work as a small card, for the home page and the library. A
+   * click on it opens the item page.
+   */
   function tile(j: Job) {
     const a = el('a', 'tile');
     a.href = '#item-' + j.id;
@@ -334,6 +471,11 @@ declare const supabase: {
       ),
     );
   }
+
+  /**
+   * Fills a grid with cards, or says that there is nothing yet.
+   * @param box The grid. What was in it is removed first.
+   */
   function fill(box: HTMLElement, jobs: Job[]) {
     box.replaceChildren();
     if (!jobs.length) {
@@ -348,6 +490,11 @@ declare const supabase: {
   }
 
   /* ---- saving, copying, cancelling ----------------------------------- */
+  /**
+   * Downloads the full picture to the visitor's computer. The file gets the
+   * job's own words as its name.
+   * @param b The button, switched off while it works.
+   */
   function save(j: Job, b: HTMLButtonElement) {
     const path = j.result_path;
     if (!path) return;
@@ -380,6 +527,8 @@ declare const supabase: {
         b.disabled = false;
       });
   }
+
+  /** Copies text, and says so on the button for two seconds. */
   function copy(text: string, b: HTMLButtonElement) {
     navigator.clipboard.writeText(text).then(
       () => {
@@ -393,6 +542,11 @@ declare const supabase: {
       },
     );
   }
+
+  /**
+   * Takes back a job that nobody has started. If the pod took it a moment
+   * earlier, the database refuses and the job goes on.
+   */
   function cancel(j: Job, b: HTMLButtonElement) {
     b.disabled = true;
     db.from('jobs')
@@ -411,11 +565,21 @@ declare const supabase: {
         return refresh();
       });
   }
+
+  /**
+   * Opens the picture page with these words already filled in. Nothing is sent
+   * or paid.
+   */
   function reuse(j: Job) {
     S.draft = { kind: 'describe', prompt: j.result_text || j.prompt || '' };
     if (S.route === 'picture') draw();
     else location.hash = '#picture';
   }
+
+  /**
+   * The buttons that fit a job right now: Cancel while it waits, Download when
+   * it is done, and so on. `null` if there are none.
+   */
   function actions(j: Job) {
     const a = el('div', 'acts');
     if (j.status === 'queued')
@@ -457,6 +621,10 @@ declare const supabase: {
   }
 
   /* ---- sending work --------------------------------------------------- */
+  /**
+   * Sends a picture to the private `uploads` folder, under this account's id.
+   * Gives back where it was put.
+   */
   function upload(file: Blob): Promise<string> {
     return shrink(file).then((blob) => {
       const ext =
@@ -476,7 +644,12 @@ declare const supabase: {
         });
     });
   }
-  /* A photo straight off a camera is far bigger than any model reads. */
+
+  /**
+   * Makes a picture smaller if it is over 7 MB: at most 3840 pixels on the
+   * long side. A photo straight off a camera is far bigger than any model
+   * reads.
+   */
   function shrink(file: Blob): Promise<Blob> {
     if (file.size < 7e6) return Promise.resolve(file);
     return createImageBitmap(file)
@@ -500,6 +673,11 @@ declare const supabase: {
         return file;
       });
   }
+
+  /**
+   * Turns an error into a sentence for the visitor. `42501` is the database
+   * saying "not allowed".
+   */
   function why(e: Problem): string {
     const m = (e && e.message) || '';
     if (e && e.code === '42501')
@@ -511,6 +689,13 @@ declare const supabase: {
     if (/fetch|network/i.test(m)) return 'No connection. Nothing was sent.';
     return 'That did not go through. ' + m;
   }
+
+  /**
+   * Creates a job: uploads its pictures first, then adds a row to the jobs
+   * table (the POST you see under Network). The pod finds it there.
+   * @param source The picture to work on, if there is one.
+   * @param reference The new character or person, if there is one.
+   */
   function send(
     job: NewJob,
     source?: Blob | null,
@@ -534,6 +719,7 @@ declare const supabase: {
   }
 
   /* ---- the picture page ------------------------------------------------ */
+  /** The labels and the example text of one picture tool. */
   interface Say {
     source?: string;
     reference?: string;
@@ -564,6 +750,11 @@ declare const supabase: {
       hint: 'The same light and mood, but a lion by a river',
     },
   };
+  /**
+   * What one picture will cost, or `null` if the price is not known.
+   * @param id The model. The first one if it is not found.
+   * @param pictures How many pictures are sent along.
+   */
   function price(size: Size, id: string | undefined, pictures: number) {
     const m =
       models().filter((x) => {
@@ -572,7 +763,8 @@ declare const supabase: {
     const usd = m && m.usd && m.usd[size];
     return usd ? usd + (m.usd_ref || 0) * pictures : null;
   }
-  /* The form's own fields, each with its real type. */
+
+  /** The picture form's own fields, each with its real type. */
   interface Fields extends HTMLFormControlsCollection {
     kind: RadioNodeList;
     shape: RadioNodeList;
@@ -582,12 +774,19 @@ declare const supabase: {
     prompt: HTMLTextAreaElement;
     model: HTMLSelectElement;
   }
+
+  /**
+   * The form's fields, with their types. `as` tells TypeScript to trust us
+   * here: it does not check.
+   */
   function fields(f: HTMLFormElement) {
     return f.elements as Fields;
   }
 
-  /* What reading a picture has cost here so far, on average: Claude is
-     paid by the word, so there is no fixed price to show. */
+  /**
+   * What reading a picture has cost so far, on average. Claude is paid by how
+   * much it reads and writes, so there is no fixed price.
+   */
   function reading() {
     const paid = S.jobs.filter((j) => {
       return j.kind === 'propose' && j.usd;
@@ -598,6 +797,11 @@ declare const supabase: {
         }, 0) / paid.length
       : null;
   }
+
+  /**
+   * The Pictures page: shows the form and decides what happens when something
+   * in it is chosen, typed, dropped or sent.
+   */
   function pictureView() {
     show('t-picture');
     const f = need<HTMLFormElement>('#make');
@@ -610,6 +814,11 @@ declare const supabase: {
     const x = fields(f);
     offer();
 
+    /**
+     * Makes the form fit the chosen tool: which fields are visible, their
+     * labels, and the price on the button. It lives inside `pictureView`,
+     * because it uses that form.
+     */
     function sync() {
       const k = x.kind.value as keyof typeof SAY;
       const say = SAY[k];
@@ -705,6 +914,11 @@ declare const supabase: {
     sync();
     last();
   }
+
+  /**
+   * Shows the picture that was just chosen, before it is sent.
+   * @param input The file field it was chosen in.
+   */
   function preview(input: HTMLInputElement) {
     const box = input.parentElement!;
     const img = need<HTMLImageElement>('img', box);
@@ -715,7 +929,11 @@ declare const supabase: {
     if (f) img.src = URL.createObjectURL(f);
     else img.removeAttribute('src');
   }
-  /* The models this pod can use, kept in step without losing the choice. */
+
+  /**
+   * Fills the "Drawn by" list with the pod's models. Keeps the visitor's
+   * choice, and does nothing if the list has not changed.
+   */
   function offer() {
     const f = find<HTMLFormElement>('#make');
     if (!f) return;
@@ -736,6 +954,11 @@ declare const supabase: {
     s.setAttribute('data-ids', ids);
     if (was && ids.indexOf(was) >= 0) s.value = was;
   }
+
+  /**
+   * Shows the newest job beside the form.
+   * @param scroll Also bring it into view if it is far down, as on a phone.
+   */
   function last(scroll = false) {
     const box = find('#last');
     if (!box) return;
@@ -754,6 +977,11 @@ declare const supabase: {
   }
 
   /* ---- one piece of work ------------------------------------------------ */
+  /**
+   * The page of one piece of work: large picture, description, cost, buttons
+   * and the change box. Fetches the job first if it is not in the list.
+   * @param id The job's id, taken from the address.
+   */
   function itemView(id: string): void {
     const j = S.jobs.filter((x) => {
       return x.id === id;
@@ -806,7 +1034,11 @@ declare const supabase: {
     if (j.status === 'done' && j.result_path) add(side, changeBox(j));
     view.replaceChildren(add(box, left, side));
   }
-  /* A long description, folded so the buttons stay near the top. */
+
+  /**
+   * A description. A long one is folded to five lines with a "Show all"
+   * button, so the other buttons stay near the top.
+   */
   function words(text: string) {
     const p = el('p', 'meta', text);
     if (text.length < 320) return p;
@@ -819,12 +1051,19 @@ declare const supabase: {
       }),
     );
   }
+
+  /** The page for an address that leads to nothing. */
   function missing() {
     view.replaceChildren(el('h1', '', 'That is not in your library'));
     const a = el('a', 'link', 'Go to your library');
     a.href = '#library';
     add(view, a);
   }
+
+  /**
+   * The "What should change?" box. It sends the finished picture back as the
+   * start of a new job, so the old one is kept.
+   */
   function changeBox(j: Job) {
     const f = el('form', 'changebox');
     const l = el('label');
@@ -884,6 +1123,10 @@ declare const supabase: {
   }
 
   /* ---- which page -------------------------------------------------------- */
+  /**
+   * Shows the right page: sign-in if nobody is signed in, otherwise the one
+   * named in the address after the `#`.
+   */
   function draw(): void {
     top_.hidden = !S.user;
     tell();
@@ -911,6 +1154,11 @@ declare const supabase: {
     show('t-home');
     fill(need('#latest'), S.jobs.slice(0, 4));
   }
+
+  /**
+   * Loads the next 24 older jobs into the library.
+   * @param b The "Show older work" button.
+   */
   function older(b: HTMLButtonElement) {
     const end = S.jobs[S.jobs.length - 1];
     b.disabled = true;
@@ -940,6 +1188,11 @@ declare const supabase: {
         b.disabled = false;
       });
   }
+
+  /**
+   * Runs when the address after the `#` changes, which is what the menu links
+   * do. Remembers the new page and shows it.
+   */
   function go() {
     const r = location.hash.slice(1) || 'home';
     if (r !== S.route && S.route) window.scrollTo(0, 0);
@@ -948,7 +1201,10 @@ declare const supabase: {
     if (S.user) schedule(300);
   }
 
-  /* New facts, put on the page without disturbing what is being typed. */
+  /**
+   * Puts new facts on the page after a refresh, and only if something changed.
+   * It never wipes out what somebody is typing.
+   */
   function repaint() {
     tell();
     const now = JSON.stringify([
@@ -972,6 +1228,12 @@ declare const supabase: {
     if (S.route === 'library') fill(need('#all'), S.jobs);
     else draw();
   }
+
+  /**
+   * One round: ask Supabase, show what is new, plan the next round. Every 4
+   * seconds while a job is busy, otherwise every 25. This is the polling you
+   * see as GET.
+   */
   function refresh(): Promise<void> {
     clearTimeout(S.timer);
     if (!S.user) return Promise.resolve();
@@ -990,6 +1252,12 @@ declare const supabase: {
         schedule(S.jobs.some(busy) ? 4000 : 25000);
       });
   }
+
+  /**
+   * Plans the next `refresh`. While the tab is hidden it only waits, so
+   * nothing is asked for a page nobody looks at.
+   * @param ms How long to wait, in milliseconds.
+   */
   function schedule(ms: number) {
     clearTimeout(S.timer);
     S.timer = window.setTimeout(() => {
@@ -999,6 +1267,10 @@ declare const supabase: {
   }
 
   /* ---- signing in ---------------------------------------------------------- */
+  /**
+   * The sign-in page. On success nothing happens here: `onAuthStateChange`, at
+   * the end of this file, notices it.
+   */
   function login() {
     show('t-login');
     const f = need<HTMLFormElement>('#login');
@@ -1029,12 +1301,16 @@ declare const supabase: {
         });
     });
   }
+  /* The Sign out button in the menu, on every page. */
   byId('signout').addEventListener('click', () => {
     db.auth.signOut({ scope: 'local' });
   });
   window.addEventListener('hashchange', go);
 
-  /* Supabase asks that nothing be awaited inside this callback. */
+  /* Runs on every sign-in, sign-out and page load. It empties S, so that
+     nothing of one account is left for the next, and then shows the page.
+     Supabase asks that nothing be awaited inside this callback, so the
+     work starts just after it, through setTimeout. */
   db.auth.onAuthStateChange((_, session) => {
     const user = session ? session.user : null;
     if ((user && user.id) === (S.user && S.user.id) && S.route) return;
