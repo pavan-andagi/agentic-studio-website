@@ -64,6 +64,8 @@ interface Progress {
   ahead?: { seconds: number; usd: number };
   /** The pictures that still have to be drawn, and what they cost. */
   draw?: { names: string[]; usd: number };
+  /** The id of the question that is open, while `state` is `waiting`. */
+  ask?: string;
   /** The file with what the steps made, see `Made`. */
   made?: string;
 }
@@ -75,6 +77,44 @@ interface Progress {
 interface Made {
   words: Record<string, Record<string, string>>;
   pictures: { stage: string; name: string; path: string }[];
+  ask?: Ask | null;
+}
+
+/** An answer the studio offers. `send` goes back to it as it is. */
+interface Say {
+  send: string;
+  is: 'approve' | 'pay' | 'right' | 'rest' | 'again' | 'without' | 'redo';
+  usd?: number | null;
+}
+
+/**
+ * A question of the studio: a text, things to look at, and the answers it
+ * takes. `picks` is filled when one of several has to be chosen.
+ */
+interface Ask {
+  id: string;
+  stage: string;
+  kind: string;
+  title: string;
+  text: string;
+  picks: { n: number; title?: string; text?: string }[];
+  says: Say[];
+  /** The shots it is about, when a change has to name one. */
+  shots: string[];
+  files: {
+    kind: 'image' | 'video' | 'audio';
+    name: string;
+    n: number | null;
+    path?: string;
+  }[];
+}
+
+/** The owner's answer, on its way to the pod. */
+interface Answer {
+  id: string;
+  send: string;
+  shot?: string;
+  text?: string;
 }
 
 /**
@@ -95,6 +135,7 @@ interface Job {
   usd: number | null;
   progress: Progress | null;
   wish: 'stop' | 'go' | null;
+  answer: Answer | null;
 }
 
 /**
@@ -171,7 +212,7 @@ declare const supabase: {
   const notice = byId('notice');
   /* On one line, so that TypeScript can read the column names. */
   const COLS =
-    'id,created_at,kind,prompt,options,status,result_path,thumb_path,result_text,error,usd,progress,wish';
+    'id,created_at,kind,prompt,options,status,result_path,thumb_path,result_text,error,usd,progress,wish,answer';
   const PAGE = 24;
 
   /**
@@ -187,7 +228,8 @@ declare const supabase: {
     route: string;
     timer: number;
     links: Record<string, { url: string; until: number }>;
-    words: Partial<Record<Kind, string>>;
+    /** What is typed but not sent, for each tool and each question. */
+    words: Record<string, string>;
     last: string | null;
     seen: string;
     kind: Kind;
@@ -352,8 +394,13 @@ declare const supabase: {
   function busy(j: Job) {
     if (j.status === 'queued') return true;
     if (j.status !== 'running') return false;
-    if (j.kind !== 'film' || !j.progress || j.wish) return true;
+    if (j.kind !== 'film' || !j.progress || j.wish || answered(j)) return true;
     return j.progress.state === 'starting' || j.progress.state === 'working';
+  }
+
+  /** Was the open question answered, and the pod has not read it yet? */
+  function answered(j: Job) {
+    return !!(j.answer && j.progress && j.answer.id === j.progress.ask);
   }
 
   /** Is this a film whose owner has a question to answer? */
@@ -363,7 +410,8 @@ declare const supabase: {
       j.status === 'running' &&
       !!j.progress &&
       j.progress.state === 'waiting' &&
-      !j.wish
+      !j.wish &&
+      !answered(j)
     );
   }
 
@@ -832,13 +880,13 @@ declare const supabase: {
 
   /* ---- the picture page ------------------------------------------------ */
   /** The labels and the example text of one picture tool. */
-  interface Say {
+  interface Labels {
     source?: string;
     reference?: string;
     prompt: string;
     hint: string;
   }
-  const SAY: Record<Exclude<Kind, 'change' | 'film'>, Say> = {
+  const SAY: Record<Exclude<Kind, 'change' | 'film'>, Labels> = {
     describe: {
       prompt: 'What should it show?',
       hint: 'Portrait of a queen in a red and gold saree, soft forest light, gentle smile',
@@ -960,7 +1008,7 @@ declare const supabase: {
       });
       if (!models().length) need('#model-row').hidden = true;
       all('[data-label]', f).forEach((n) => {
-        n.textContent = say[n.getAttribute('data-label') as keyof Say] || '';
+        n.textContent = say[n.getAttribute('data-label') as keyof Labels] || '';
       });
       x.prompt.placeholder = say.hint;
       x.prompt.rows = k === 'describe' ? 5 : 2;
@@ -1471,13 +1519,18 @@ declare const supabase: {
         more: 'What you approved is kept. Start the pod, then press Continue here.',
         look: '',
       };
+    if (answered(j))
+      return {
+        text: 'Answer sent',
+        more: 'The studio reads it within a few seconds.',
+        look: '',
+      };
     if (p.state === 'waiting')
       return {
         text: 'Your turn: ' + step,
-        more:
-          'The studio has a question. Answer it in the studio dashboard, in the project "' +
-          p.project +
-          '".',
+        more: p.made
+          ? 'Look at it above, then answer.'
+          : 'The studio has a question.',
         look: 'turn',
       };
     if (p.state === 'broken')
@@ -1527,7 +1580,11 @@ declare const supabase: {
       .then((r) => ok(r).text())
       .then((text) => {
         const m: Made = JSON.parse(text);
-        return sign(m.pictures.map((x) => x.path)).then(() => {
+        const paths = m.pictures.map((x) => x.path);
+        ((m.ask && m.ask.files) || []).forEach((f) => {
+          if (f.path) paths.push(f.path);
+        });
+        return sign(paths).then(() => {
           S.made[path] = m;
         });
       });
@@ -1565,6 +1622,201 @@ declare const supabase: {
       add(li, add(d, add(el('summary'), name, word), result(made, s.id)));
     });
     return ul;
+  }
+
+  /** What a button of the studio says, in words for a person. */
+  function label(x: Say, q: Ask) {
+    const cost = x.usd ? ', about ' + money(x.usd) : '';
+    if (x.is === 'pay') return 'Approve and film' + cost;
+    if (x.is === 'right') return 'Film only the ones that are right';
+    if (x.is === 'rest') return 'Approve this and all the rest';
+    if (x.is === 'without') return 'Go on without it';
+    if (x.is === 'redo') return 'No, redo this step';
+    if (x.is === 'again')
+      return (q.stage === 'clips' ? 'Film it again' : 'Try again') + cost;
+    return q.says.some((y) => y.is === 'redo') ? 'Yes, do that' : 'Approve';
+  }
+
+  /** One thing to look at or listen to, with its name under it. */
+  function media(f: Ask['files'][0]) {
+    const fig = el('figure', 'look ' + f.kind);
+    const url = f.path ? link(f.path) : '';
+    if (!url) add(fig, el('div', 'wait', 'This one cannot be shown here.'));
+    else if (f.kind === 'image') {
+      const i = el('img');
+      i.src = url;
+      i.alt = f.name;
+      const a = el('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      add(fig, add(a, i));
+    } else {
+      const v = el(f.kind);
+      v.src = url;
+      v.controls = true;
+      v.preload = 'metadata';
+      if (v instanceof HTMLVideoElement) {
+        v.loop = true;
+        v.playsInline = true;
+      }
+      add(fig, v);
+    }
+    return fig;
+  }
+
+  /**
+   * The open question, with everything needed to answer it: the texts,
+   * pictures and videos, a button for each answer, and a box for a change.
+   */
+  function question(j: Job, q: Ask) {
+    const box = el('section', 'ask');
+    box.setAttribute('data-id', q.id);
+    const err = el('p', 'error');
+    err.setAttribute('role', 'alert');
+    add(
+      box,
+      el('p', 'turnline', 'Your turn: ' + (STEP[q.stage] || q.stage)),
+      el('h2', '', heading(q)),
+    );
+    if (q.text) add(box, el('p', 'said', q.text));
+    const reply = (a: Omit<Answer, 'id'>, b: HTMLButtonElement) => {
+      all('button', box).forEach((x) => {
+        (x as HTMLButtonElement).disabled = true;
+      });
+      const was = b.textContent;
+      b.textContent = 'Sending';
+      err.textContent = '';
+      answer(j, { id: q.id, ...a }).then(undefined, (bad) => {
+        all('button', box).forEach((x) => {
+          (x as HTMLButtonElement).disabled = false;
+        });
+        b.textContent = was;
+        err.textContent = why(bad);
+      });
+    };
+
+    const grid = el('div', q.picks.some((p) => p.title) ? 'ideas' : 'looks');
+    if (q.picks.length)
+      q.picks.forEach((p) => {
+        const card = el('div', 'pick');
+        q.files.filter((f) => f.n === p.n).forEach((f) => add(card, media(f)));
+        if (p.title) add(card, el('h3', '', p.title));
+        if (p.text) add(card, el('p', '', p.text));
+        const one = q.picks.length === 1;
+        add(
+          card,
+          button(one ? 'Use this one' : 'Choose ' + p.n, 'blue', (b) => {
+            reply({ send: String(p.n) }, b);
+          }),
+        );
+        add(grid, card);
+      });
+    else
+      q.files.forEach((f) => {
+        const m = media(f);
+        if (q.files.length > 1) add(m, el('figcaption', '', f.name));
+        add(grid, m);
+      });
+    if (grid.childNodes.length) add(box, grid);
+
+    const row = el('div', 'acts');
+    q.says.forEach((x) => {
+      const main = x.is === 'approve' || x.is === 'pay';
+      add(
+        row,
+        button(label(x, q), main ? 'blue' : 'line', (b) => {
+          reply({ send: x.send }, b);
+        }),
+      );
+    });
+    if (row.childNodes.length) add(box, row);
+    add(box, changeForm(j, q, reply), err);
+    return box;
+  }
+
+  /** The studio's own title of a question, in plainer words. */
+  function heading(q: Ask) {
+    if (q.stage === 'trend' && q.picks.length) return 'Which idea do you like?';
+    if (q.says.some((x) => x.is === 'pay'))
+      return 'Look before you pay. Is this right?';
+    const cast = /^Cast: (.+?) \(/.exec(q.title);
+    if (cast)
+      return q.picks.length > 1
+        ? 'Which ' + cast[1] + ' do you like?'
+        : 'Is this your ' + cast[1] + '?';
+    const clip = /^Clip ([\w-]+)$/.exec(q.title);
+    if (clip) return 'Is shot ' + clip[1] + ' good?';
+    if (q.kind === 'review') return 'Is this right?';
+    return q.title;
+  }
+
+  /** The box to ask for a change, and for several shots, which one. */
+  function changeForm(
+    j: Job,
+    q: Ask,
+    reply: (a: Omit<Answer, 'id'>, b: HTMLButtonElement) => void,
+  ) {
+    const f = el('form', 'changebox');
+    const l = el('label');
+    const t = el('textarea');
+    const b = el('button', 'line', 'Send the change');
+    const pick = el('select');
+    t.rows = 2;
+    t.maxLength = 4000;
+    t.placeholder = 'Say it in your own words, in any language';
+    /* What is typed stays, also when the page draws itself again. */
+    t.value = S.words['ask' + q.id] || '';
+    t.addEventListener('input', () => {
+      S.words['ask' + q.id] = t.value;
+    });
+    add(l, el('span', 'lbl', 'Should something change?'), t);
+    if (q.shots.length > 1) {
+      const w = el('label');
+      q.shots.forEach((id) => {
+        const o = el('option', '', 'Shot ' + id);
+        o.value = id;
+        add(pick, o);
+      });
+      add(f, add(w, el('span', 'lbl', 'Which shot?'), pick));
+    }
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!t.value.trim()) {
+        t.focus();
+        return;
+      }
+      reply(
+        {
+          send: 'change',
+          text: t.value.trim(),
+          ...(q.shots.length > 1 ? { shot: pick.value } : {}),
+        },
+        b,
+      );
+    });
+    return add(
+      f,
+      l,
+      el('p', 'hint', 'A change makes this step again and can cost a little.'),
+      b,
+    );
+  }
+
+  /** Puts the answer where the pod reads it, on the film's own row. */
+  function answer(j: Job, a: Answer): Promise<void> {
+    return Promise.resolve(
+      db.from('jobs').update({ answer: a }).eq('id', j.id).select('id'),
+    ).then((r) => {
+      if (!ok(r).length) throw new Error('This film is not running any more.');
+      /* In the list, not in `j`: a refresh may have replaced it meanwhile. */
+      S.jobs.forEach((x) => {
+        if (x.id === j.id) x.answer = a;
+      });
+      draw();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      schedule(1500);
+    });
   }
 
   /** What one step made: its pictures, then its texts, the newest first. */
@@ -1651,6 +1903,9 @@ declare const supabase: {
     const left = el('div', 'show');
     const side = el('div', 'side');
     const s = filmState(j);
+    const p = j.progress;
+    const m = p && p.made ? S.made[p.made] : undefined;
+    const q = asking(j) && m && m.ask && m.ask.id === p!.ask ? m.ask : null;
     if (link(j.thumb_path)) {
       const i = el('img', 'shown');
       i.src = link(j.thumb_path);
@@ -1666,6 +1921,7 @@ declare const supabase: {
     add(side, actions(j), steps(j), spending(j));
     add(side, el('p', 'meta', 'Film, ' + day(j.created_at)));
     view.replaceChildren(add(el('div', 'item'), left, side));
+    if (q) view.prepend(question(j, q));
     const path = j.progress && j.progress.made;
     if (path && !S.made[path])
       fetchMade(j).then(
@@ -1922,7 +2178,7 @@ declare const supabase: {
     const now = JSON.stringify([
       awake(),
       S.jobs.map((j) => {
-        return [j.id, j.status, j.wish, j.progress, j.thumb_path];
+        return [j.id, j.status, j.wish, j.answer, j.progress, j.thumb_path];
       }),
     ]);
     const same = now === S.seen;
@@ -1937,7 +2193,12 @@ declare const supabase: {
     if (S.route === 'video') return offerFilm();
     if (same) return;
     const t = find<HTMLTextAreaElement>('textarea', view);
-    if (S.route.indexOf('item-') === 0 && t && t.value) return;
+    /* Not under somebody's hands: a text half typed, a video playing. */
+    const film = S.jobs.filter((x) => 'item-' + x.id === S.route)[0];
+    const open = film && asking(film) && find('.ask', view);
+    if (open && open.getAttribute('data-id') === film.progress!.ask) return;
+    if (S.route.indexOf('item-') === 0 && t && t.value && !find('.ask', view))
+      return;
     if (S.route === 'library') fill(need('#all'), S.jobs);
     else draw();
   }
