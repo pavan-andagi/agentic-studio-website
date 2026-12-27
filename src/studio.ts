@@ -11,15 +11,16 @@
 
    How it runs: draw() shows a page, refresh() asks for news again and
    again, repaint() puts the news on the page, and send() makes a job.
+   A film is a job like any other; filmState() puts in words how far it is.
    In VS Code, hold the mouse over any function name to read what it
    does. */
 
 /**
  * What a job makes. `describe`: a picture from words. `swap`: a new character.
  * `swapkeep`: same outfit, new person. `change`: one thing changed. `propose`:
- * read a picture and write its prompt.
+ * read a picture and write its prompt. `film`: a whole video.
  */
-type Kind = 'describe' | 'swap' | 'swapkeep' | 'change' | 'propose';
+type Kind = 'describe' | 'swap' | 'swapkeep' | 'change' | 'propose' | 'film';
 /** Where a job is: waiting, being made, finished, or did not work. */
 type Status = 'queued' | 'running' | 'done' | 'failed';
 /** Picture sizes. The page calls them Normal, Large and 4K. */
@@ -30,6 +31,29 @@ interface Options {
   size?: Size;
   shape?: string;
   model?: string;
+  engine?: string;
+  speech?: string;
+  style?: string;
+  title?: string;
+}
+
+/** One of the nine steps a film goes through, and how far it is. */
+interface Step {
+  id: string;
+  is: 'done' | 'now' | 'later' | 'skipped';
+}
+
+/**
+ * How far a film is, as the pod last wrote it down. `waiting` means that the
+ * studio has a question for its owner.
+ */
+interface Progress {
+  project: string;
+  state: 'starting' | 'working' | 'waiting' | 'stopped' | 'broken' | 'done';
+  stage: string | null;
+  note: string;
+  stages: Step[];
+  usd?: number;
 }
 
 /**
@@ -48,6 +72,8 @@ interface Job {
   result_text: string | null;
   error: string | null;
   usd: number | null;
+  progress: Progress | null;
+  wish: 'stop' | 'go' | null;
 }
 
 /**
@@ -60,6 +86,8 @@ interface NewJob {
   options: Options;
   source_path?: string | null;
   reference_path?: string | null;
+  script?: string;
+  pictures?: { name: string; path: string }[];
 }
 
 /**
@@ -74,10 +102,17 @@ interface Model {
   usd_ref: number;
 }
 
+/** What the pod offers for a film: who films it, languages and looks. */
+interface FilmOffer {
+  engines: { id: string; name: string; usd_second: number | null }[];
+  languages: Record<string, string>;
+  styles: string[];
+}
+
 /** What the pod last said about itself: when it was awake, and its models. */
 interface Studio {
   seen_at: string | null;
-  catalog: { image_models?: Model[] } | null;
+  catalog: { image_models?: Model[]; film?: FilmOffer | null } | null;
 }
 
 /** What this account may do: is it allowed, and how many jobs a day. */
@@ -111,7 +146,7 @@ declare const supabase: {
   const notice = byId('notice');
   /* On one line, so that TypeScript can read the column names. */
   const COLS =
-    'id,created_at,kind,prompt,options,status,result_path,thumb_path,result_text,error,usd';
+    'id,created_at,kind,prompt,options,status,result_path,thumb_path,result_text,error,usd,progress,wish';
   const PAGE = 24;
 
   /**
@@ -133,6 +168,8 @@ declare const supabase: {
     kind: Kind;
     draft: { kind: Kind; prompt: string } | null;
     sync: (() => void) | null;
+    version: string;
+    looked: number;
   }
   const S: State = {
     user: null,
@@ -149,6 +186,8 @@ declare const supabase: {
     kind: 'describe',
     draft: null,
     sync: null,
+    version: '',
+    looked: 0,
   };
 
   /* ---- small helpers ---------------------------------------------- */
@@ -277,9 +316,26 @@ declare const supabase: {
     return '$' + (Math.ceil(usd * 100 - 0.01) / 100).toFixed(2);
   }
 
-  /** Is this job still waiting or being made? */
+  /**
+   * Is this job still waiting or being made? A film that is waiting for an
+   * answer, or was stopped, is not: nothing happens until its owner acts.
+   */
   function busy(j: Job) {
-    return j.status === 'queued' || j.status === 'running';
+    if (j.status === 'queued') return true;
+    if (j.status !== 'running') return false;
+    if (j.kind !== 'film' || !j.progress || j.wish) return true;
+    return j.progress.state === 'starting' || j.progress.state === 'working';
+  }
+
+  /** Is this a film whose owner has a question to answer? */
+  function asking(j: Job) {
+    return (
+      j.kind === 'film' &&
+      j.status === 'running' &&
+      !!j.progress &&
+      j.progress.state === 'waiting' &&
+      !j.wish
+    );
   }
 
   /**
@@ -299,13 +355,16 @@ declare const supabase: {
     swapkeep: 'Picture, same outfit',
     change: 'Picture, changed',
     propose: 'Prompt',
+    film: 'Film',
   };
   /**
    * The name to show for a job: the words that were typed, or a standard name
    * if there were none.
    */
   function title(j: Job): string {
+    if (j.options && j.options.title) return j.options.title;
     if (j.prompt) return j.prompt;
+    if (j.kind === 'film') return 'Film from a script';
     if (j.kind === 'swap') return 'A new character';
     if (j.kind === 'swapkeep') return 'Same outfit, new person';
     if (j.kind === 'propose') return 'Prompt from a picture';
@@ -425,6 +484,10 @@ declare const supabase: {
         w,
         el('span', '', j.error || 'The studio could not finish this one.'),
       );
+    if (j.kind === 'film' && j.status === 'running') {
+      if (busy(j) && awake()) add(w, el('i'));
+      return add(w, el('span', '', filmState(j).text));
+    }
     if (j.status === 'running' || awake()) add(w, el('i'));
     return add(
       w,
@@ -449,7 +512,8 @@ declare const supabase: {
   function tile(j: Job) {
     const a = el('a', 'tile');
     a.href = '#item-' + j.id;
-    if (j.status !== 'done') add(a, waiting(j));
+    const film = j.kind === 'film' && j.status !== 'queued';
+    if (film ? !link(j.thumb_path) : j.status !== 'done') add(a, waiting(j));
     else if (j.kind === 'propose') add(a, el('div', 'words', j.result_text));
     else {
       const i = el('img', 'pic');
@@ -464,10 +528,12 @@ declare const supabase: {
       el('b', '', title(j)),
       el(
         'small',
-        bad ? 'bad' : '',
+        bad ? 'bad' : asking(j) ? 'turn' : '',
         bad
           ? 'Did not work'
-          : (KIND[j.kind] || '') + (busy(j) ? '' : ', ' + day(j.created_at)),
+          : film && j.status === 'running'
+            ? 'Film, ' + filmState(j).text.toLowerCase()
+            : (KIND[j.kind] || '') + (busy(j) ? '' : ', ' + day(j.created_at)),
       ),
     );
   }
@@ -606,6 +672,23 @@ declare const supabase: {
           save(j, b);
         }),
       );
+    if (j.kind === 'film' && j.status === 'running' && j.progress && !j.wish) {
+      const s = j.progress.state;
+      if (s === 'working' || s === 'waiting')
+        add(
+          a,
+          button('Stop the film', 'line', (b) => {
+            ask(j, 'stop', b);
+          }),
+        );
+      if (s === 'stopped' || s === 'broken')
+        add(
+          a,
+          button(s === 'broken' ? 'Try again' : 'Continue', 'dark', (b) => {
+            ask(j, 'go', b);
+          }),
+        );
+    }
     if (!busy(j) && j.kind === 'describe')
       add(
         a,
@@ -726,7 +809,7 @@ declare const supabase: {
     prompt: string;
     hint: string;
   }
-  const SAY: Record<Exclude<Kind, 'change'>, Say> = {
+  const SAY: Record<Exclude<Kind, 'change' | 'film'>, Say> = {
     describe: {
       prompt: 'What should it show?',
       hint: 'Portrait of a queen in a red and gold saree, soft forest light, gentle smile',
@@ -750,6 +833,22 @@ declare const supabase: {
       hint: 'The same light and mood, but a lion by a river',
     },
   };
+  /**
+   * Asks the pod to stop a film or to go on with it. The pod reads this
+   * within seconds; what is already approved is kept.
+   * @param wish `'stop'` or `'go'`.
+   */
+  function ask(j: Job, wish: 'stop' | 'go', b: HTMLButtonElement) {
+    b.disabled = true;
+    b.textContent = wish === 'stop' ? 'Stopping' : 'Starting';
+    db.from('jobs')
+      .update({ wish: wish })
+      .eq('id', j.id)
+      .then(() => {
+        return refresh();
+      });
+  }
+
   /**
    * What one picture will cost, or `null` if the price is not known.
    * @param id The model. The first one if it is not found.
@@ -976,6 +1075,356 @@ declare const supabase: {
       box.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
+  /* ---- the video page -------------------------------------------------- */
+  /** The nine steps of a film, in words. An unknown one shows its own name. */
+  const STEP: Record<string, string> = {
+    trend: 'Idea',
+    plan: 'Plan',
+    script: 'Script',
+    cast: 'Characters',
+    images: 'Pictures',
+    clips: 'Filming',
+    finish: 'Look',
+    render: 'Titles',
+    audio: 'Sound',
+  };
+
+  /** The video form's own fields, each with its real type. */
+  interface FilmFields extends HTMLFormControlsCollection {
+    story: HTMLTextAreaElement;
+    shape: RadioNodeList;
+    speech: HTMLSelectElement;
+    style: HTMLSelectElement;
+    engine: HTMLSelectElement;
+  }
+
+  /** What the pod offers for films, or `null` if it cannot make any. */
+  function films(): FilmOffer | null {
+    return (S.studio && S.studio.catalog && S.studio.catalog.film) || null;
+  }
+
+  /**
+   * Is this text a finished script? Then it says how many shots it has and
+   * its title. Anything else is a story in words, and gives `null`.
+   */
+  function script(text: string): { shots: number; title: string } | null {
+    if (text.trim()[0] !== '{') return null;
+    try {
+      const d = JSON.parse(text);
+      return Array.isArray(d.shots) && d.shots.length
+        ? { shots: d.shots.length, title: String(d.title || '').slice(0, 80) }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Fills a list with choices, and keeps the one that was chosen. */
+  function choices(s: HTMLSelectElement, list: [string, string][]) {
+    const was = s.value;
+    const same = list.map((x) => x.join()).join('|');
+    if (s.getAttribute('data-list') === same) return;
+    s.setAttribute('data-list', same);
+    s.replaceChildren();
+    list.forEach((x) => {
+      const o = el('option', '', x[1]);
+      o.value = x[0];
+      add(s, o);
+    });
+    if (list.some((x) => x[0] === was)) s.value = was;
+  }
+
+  /** Puts the pod's engines, languages and looks into the video form. */
+  function offerFilm() {
+    const f = find<HTMLFormElement>('#film');
+    if (!f) return;
+    const x = f.elements as FilmFields;
+    const o = films();
+    choices(
+      x.engine,
+      (o ? o.engines : []).map((e) => [
+        e.id,
+        e.name +
+          (e.usd_second ? ', about ' + money(e.usd_second) + ' a second' : ''),
+      ]),
+    );
+    const speaks = o ? Object.entries(o.languages) : [];
+    choices(x.speech, [
+      ['', 'No'],
+      ...speaks.map(([id, name]): [string, string] => [id, 'Yes, in ' + name]),
+    ]);
+    need('#speech-row').hidden = !speaks.length;
+    choices(x.style, [
+      ['', 'Like a real film'],
+      ...(o ? o.styles : [])
+        .filter((n) => n !== 'photographic')
+        .map((n): [string, string] => [
+          n,
+          (n[0].toUpperCase() + n.slice(1)).replace(/_/g, ' '),
+        ]),
+    ]);
+    const e = o && o.engines.filter((y) => y.id === x.engine.value)[0];
+    need('#film-price').textContent =
+      (e && e.usd_second
+        ? 'About ' + money(e.usd_second) + ' for each second of film. '
+        : '') + 'No shot is filmed before you approve.';
+    const go = need<HTMLButtonElement>('#film-go');
+    if (go.textContent !== 'Sending') go.disabled = !!S.studio && !o;
+    if (S.studio && S.studio.seen_at && !o)
+      need('#film-error').textContent =
+        'This studio cannot make films yet. Update it and start it again.';
+  }
+
+  /**
+   * One empty place for a character: a picture and a name. Filling it adds
+   * the next empty one, up to eight.
+   * @param box Where the characters stand.
+   */
+  function character(box: HTMLElement) {
+    const w = el('div', 'who');
+    const l = el('label', 'drop');
+    const i = el('input');
+    const n = el('input');
+    i.type = 'file';
+    i.accept = 'image/jpeg,image/png,image/webp';
+    const img = el('img');
+    img.alt = '';
+    img.hidden = true;
+    n.type = 'text';
+    n.maxLength = 60;
+    n.placeholder = 'Name';
+    n.setAttribute('aria-label', 'Name of the character');
+    n.hidden = true;
+    const away = button('Remove', 'link plainlink', () => {
+      w.remove();
+      if (!all('.who', box).some((x) => !x.classList.contains('full')))
+        character(box);
+    });
+    away.hidden = true;
+    i.addEventListener('change', () => {
+      preview(i);
+      const f = i.files?.[0];
+      if (!f || w.classList.contains('full')) return;
+      w.classList.add('full');
+      n.hidden = away.hidden = false;
+      /* "hanuman_360.png" is a good guess for "Hanuman". */
+      const guess = f.name
+        .replace(/\.[^.]*$/, '')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\b(360|sheet)\b/gi, '')
+        .trim();
+      if (/^\p{L}[\p{L}\p{M} ]{1,30}$/u.test(guess))
+        n.value = guess[0].toUpperCase() + guess.slice(1);
+      if (all('.who', box).length < 8) character(box);
+    });
+    add(box, add(w, add(l, i, el('span', '', 'Add a picture'), img), n, away));
+  }
+
+  /** The Videos page: the form for a new film, and what happens on Start. */
+  function videoView() {
+    show('t-video');
+    const f = need<HTMLFormElement>('#film');
+    const x = f.elements as FilmFields;
+    const box = need('#cast');
+    const hint = need('#story-hint');
+    const err = need('#film-error');
+    character(box);
+    x.story.value = S.words.film || '';
+
+    function read() {
+      const d = script(x.story.value);
+      hint.className = 'hint' + (d ? ' good' : '');
+      hint.textContent = d
+        ? 'Finished script found: ' +
+          d.shots +
+          (d.shots === 1 ? ' shot' : ' shots') +
+          '. It is filmed as written.'
+        : 'Write it in any language, or paste a finished script.';
+    }
+    x.story.addEventListener('input', () => {
+      S.words.film = x.story.value;
+      err.textContent = '';
+      read();
+    });
+    f.addEventListener('change', offerFilm);
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = x.story.value.trim();
+      const d = script(text);
+      const who = all('.who.full', box).map((w) => ({
+        file: need<HTMLInputElement>('input[type=file]', w).files![0],
+        name: need<HTMLInputElement>('input[type=text]', w).value.trim(),
+      }));
+      const names = who.map((w) => w.name.toLowerCase());
+      err.textContent = !text
+        ? 'Say what happens in the film.'
+        : !d && text[0] === '{'
+          ? 'This looks like a script, but it cannot be read. Check that all of it was pasted.'
+          : !d && text.length > 7500
+            ? 'That is too long for an idea. Shorten it to about a page.'
+            : names.some((n) => !n)
+              ? 'Give every character a name.'
+              : new Set(names).size < names.length
+                ? 'Two characters have the same name.'
+                : '';
+      if (err.textContent) return;
+      const go = need<HTMLButtonElement>('#film-go');
+      go.disabled = true;
+      go.textContent = 'Sending';
+      const opt: Options = { shape: x.shape.value, engine: x.engine.value };
+      if (x.speech.value) opt.speech = x.speech.value;
+      if (x.style.value) opt.style = x.style.value;
+      if (d && d.title) opt.title = d.title;
+      Promise.all(who.map((w) => upload(w.file)))
+        .then((paths) =>
+          send({
+            kind: 'film',
+            prompt: d ? null : text,
+            options: opt,
+            pictures: paths.map((p, i) => ({ name: who[i].name, path: p })),
+            ...(d ? { script: text } : {}),
+          }),
+        )
+        .then(
+          (j) => {
+            S.words.film = '';
+            location.hash = '#item-' + j.id;
+          },
+          (bad) => {
+            err.textContent = why(bad);
+            go.disabled = false;
+            go.textContent = 'Start the film';
+          },
+        );
+    });
+    read();
+    offerFilm();
+  }
+
+  /**
+   * Where a film stands, as a short text and a longer explanation. `look`
+   * is the colour of the box: `turn` for "your turn", `bad` for trouble.
+   */
+  function filmState(j: Job): { text: string; more: string; look: string } {
+    const p = j.progress;
+    const step = (p && p.stage && (STEP[p.stage] || p.stage)) || '';
+    if (j.status === 'done')
+      return {
+        text: 'Finished',
+        more:
+          'Watch and download it in the studio dashboard, under "' +
+          (p ? p.project : '') +
+          '". Here on the website that comes next.',
+        look: '',
+      };
+    if (j.status === 'failed')
+      return {
+        text: 'Did not work',
+        more: j.error || 'The studio could not finish this film.',
+        look: 'bad',
+      };
+    if (j.status === 'queued')
+      return {
+        text: awake() ? 'Next in line' : 'Waiting for the studio',
+        more: awake()
+          ? 'It starts as soon as no other film is being made.'
+          : 'It starts when the pod is on.',
+        look: '',
+      };
+    if (j.wish)
+      return {
+        text: j.wish === 'stop' ? 'Stopping' : 'Starting again',
+        more: awake()
+          ? 'This takes a moment.'
+          : 'It happens when the pod is on.',
+        look: '',
+      };
+    if (!p || p.state === 'starting')
+      return { text: 'Starting', more: 'This takes about a minute.', look: '' };
+    if (!awake() && p.state !== 'stopped')
+      return {
+        text: 'Paused, the studio is asleep',
+        more: 'What you approved is kept. Start the pod, then press Continue here.',
+        look: '',
+      };
+    if (p.state === 'waiting')
+      return {
+        text: 'Your turn: ' + step,
+        more:
+          'The studio has a question. Answer it in the studio dashboard, in the project "' +
+          p.project +
+          '".',
+        look: 'turn',
+      };
+    if (p.state === 'broken')
+      return {
+        text: 'Stopped on an error',
+        more:
+          'It happened at "' +
+          step +
+          '". What you approved is kept. The dashboard shows what went wrong.',
+        look: 'bad',
+      };
+    if (p.state === 'stopped')
+      return {
+        text: 'Stopped',
+        more: 'What you approved is kept. Continue whenever you like.',
+        look: '',
+      };
+    return {
+      text: 'Working on: ' + step,
+      more: 'You can close this page. It goes on by itself.',
+      look: '',
+    };
+  }
+
+  /** The list of steps of a film, with a word on how far each one is. */
+  function steps(j: Job) {
+    const ul = el('ol', 'steps');
+    const words = { done: 'Done', now: 'Now', later: '', skipped: '' };
+    ((j.progress && j.progress.stages) || []).forEach((s) => {
+      if (s.is === 'skipped') return;
+      const li = add(
+        el('li', s.is, STEP[s.id] || s.id),
+        el('span', '', words[s.is]),
+      );
+      if (s.is === 'now') li.setAttribute('aria-current', 'step');
+      add(ul, li);
+    });
+    return ul;
+  }
+
+  /** The page of one film: its newest picture, its steps and its buttons. */
+  function filmView(j: Job) {
+    const left = el('div', 'show');
+    const side = el('div', 'side');
+    const s = filmState(j);
+    if (link(j.thumb_path)) {
+      const i = el('img', 'shown');
+      i.src = link(j.thumb_path);
+      i.alt = 'The newest picture of this film';
+      add(left, i);
+    } else add(left, waiting(j));
+    const long = title(j).length > 60;
+    add(side, el('h1', '', long ? 'Film' : title(j)));
+    if (long) add(side, words(title(j)));
+    const box = el('p', 'state ' + s.look);
+    box.setAttribute('role', 'status');
+    add(side, add(box, el('b', '', s.text), document.createTextNode(s.more)));
+    add(side, steps(j), actions(j));
+    add(
+      side,
+      el(
+        'p',
+        'meta',
+        'Film, ' +
+          day(j.created_at) +
+          (j.usd ? ', spent so far ' + money(+j.usd) : ''),
+      ),
+    );
+    view.replaceChildren(add(el('div', 'item'), left, side));
+  }
+
   /* ---- one piece of work ------------------------------------------------ */
   /**
    * The page of one piece of work: large picture, description, cost, buttons
@@ -1000,6 +1449,7 @@ declare const supabase: {
         });
       return;
     }
+    if (j.kind === 'film') return filmView(j);
     const job = j;
     const box = el('div', 'item');
     const left = el('div', 'show');
@@ -1140,6 +1590,7 @@ declare const supabase: {
       else a.removeAttribute('aria-current');
     });
     if (r === 'picture') return pictureView();
+    if (r === 'video') return videoView();
     if (r === 'library') {
       show('t-library');
       fill(need('#all'), S.jobs);
@@ -1153,6 +1604,14 @@ declare const supabase: {
     if (r.indexOf('item-') === 0) return itemView(r.slice(5));
     show('t-home');
     fill(need('#latest'), S.jobs.slice(0, 4));
+    const turn = S.jobs.filter(asking);
+    const a = need<HTMLAnchorElement>('#asks');
+    a.hidden = !turn.length || !awake();
+    a.textContent =
+      turn.length === 1
+        ? '1 film is waiting for your answer'
+        : turn.length + ' films are waiting for your answer';
+    if (turn.length === 1) a.href = '#item-' + turn[0].id;
   }
 
   /**
@@ -1210,7 +1669,7 @@ declare const supabase: {
     const now = JSON.stringify([
       awake(),
       S.jobs.map((j) => {
-        return j.id + j.status;
+        return [j.id, j.status, j.wish, j.progress, j.thumb_path];
       }),
     ]);
     const same = now === S.seen;
@@ -1222,6 +1681,7 @@ declare const supabase: {
       if (!same) last();
       return;
     }
+    if (S.route === 'video') return offerFilm();
     if (same) return;
     const t = find<HTMLTextAreaElement>('textarea', view);
     if (S.route.indexOf('item-') === 0 && t && t.value) return;
@@ -1231,8 +1691,8 @@ declare const supabase: {
 
   /**
    * One round: ask Supabase, show what is new, plan the next round. Every 4
-   * seconds while a job is busy, otherwise every 25. This is the polling you
-   * see as GET.
+   * seconds while a job is busy, every 8 while a film waits for an answer,
+   * otherwise every 25. This is the polling you see as GET.
    */
   function refresh(): Promise<void> {
     clearTimeout(S.timer);
@@ -1249,8 +1709,30 @@ declare const supabase: {
         notice.hidden = false;
       })
       .then(() => {
-        schedule(S.jobs.some(busy) ? 4000 : 25000);
+        schedule(S.jobs.some(busy) ? 4000 : S.jobs.some(asking) ? 8000 : 25000);
+        newer();
       });
+  }
+
+  /**
+   * Looks every five minutes if the website itself has changed, and offers a
+   * reload. An open page never does that by itself.
+   */
+  function newer() {
+    if (Date.now() - S.looked < 300000) return;
+    S.looked = Date.now();
+    fetch('/version.json', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d: { version: string }) => {
+        if (!S.version) S.version = d.version;
+        if (S.version === d.version || find('#newer')) return;
+        const b = button('A new version is ready. Reload', 'newer', () => {
+          location.reload();
+        });
+        b.id = 'newer';
+        top_.after(b);
+      })
+      .catch(() => {});
   }
 
   /**

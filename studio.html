@@ -21,6 +21,7 @@
   <nav aria-label="Main">
     <a href="#home" data-nav="home">Home</a>
     <a href="#picture" data-nav="picture">Pictures</a>
+    <a href="#video" data-nav="video">Videos</a>
     <a href="#library" data-nav="library">Library</a>
     <button type="button" class="plain" id="signout">Sign out</button>
   </nav>
@@ -47,19 +48,20 @@
         <span>Create one, replace a character, or copy an outfit.</span>
         <span class="pill">Make a picture</span></span>
     </a>
-    <div class="door sky">
+    <a class="door sky" href="#video">
       <img src="media/card-video.webp" alt="" width="540" height="960" class="p-bow">
       <span class="text"><b>A new video</b>
-        <span>Start with an idea or your own script.</span>
-        <span class="soon">Coming next</span></span>
-    </div>
+        <span>Start with an idea or your own script. Add your characters.</span>
+        <span class="pill">Start with an idea</span></span>
+    </a>
     <div class="door sand">
       <span class="two"><img src="media/card-before.webp" alt="" width="540" height="960"><img src="media/card-after.webp" alt="" width="540" height="960"></span>
       <span class="text"><b>Swap in a video</b>
         <span>Change the characters or the background.</span>
-        <span class="soon">Coming after that</span></span>
+        <span class="soon">Coming next</span></span>
     </div>
   </div>
+  <a class="asks" id="asks" href="#library" hidden></a>
   <div class="row"><h2>Latest work</h2><a class="link" href="#library">See everything</a></div>
   <div class="grid" id="latest"></div>
 </template>
@@ -100,6 +102,42 @@
           <p class="error" role="alert" id="make-error"></p></div>
       </div>
       <aside id="last" aria-live="polite"></aside>
+    </div>
+  </form>
+</template>
+
+<template id="t-video">
+  <h1>A new video</h1>
+  <form id="film">
+    <div class="cols">
+      <div class="fields">
+        <label class="big"><span class="lbl">What happens?</span>
+          <textarea name="story" rows="7" maxlength="200000" placeholder="A giant, as high as a mountain, kneels before a queen by a river. The camera flies round him to his shoulder. Two shots, about 15 seconds."></textarea>
+          <span class="hint" id="story-hint"></span></label>
+        <fieldset><legend class="lbl">Who is in it?</legend>
+          <div class="cast" id="cast"></div>
+          <p class="hint">You don't have to add pictures. Without one, the studio draws the character.</p></fieldset>
+        <fieldset class="segs"><legend>Shape</legend>
+          <label><input type="radio" name="shape" value="tall" checked><span>Tall, for phones</span></label>
+          <label><input type="radio" name="shape" value="wide"><span>Wide, for screens</span></label>
+        </fieldset>
+        <div class="pair">
+          <label class="big" id="speech-row"><span class="lbl">Do they speak?</span>
+            <select name="speech"></select></label>
+          <label class="big"><span class="lbl">Look</span>
+            <select name="style"></select></label>
+        </div>
+        <label class="big"><span class="lbl">Filmed by</span>
+          <select name="engine"></select></label>
+      </div>
+      <aside class="next">
+        <h2>What happens next</h2>
+        <p><b>1. The studio writes.</b> Idea, plan, script and characters.</p>
+        <p><b>2. You approve each step.</b> This page tells you when it is your turn. For now you answer in the studio dashboard.</p>
+        <p><b>3. It films the shots.</b> <span id="film-price"></span></p>
+        <button class="blue" id="film-go">Start the film</button>
+        <p class="error" role="alert" id="film-error"></p>
+      </aside>
     </div>
   </form>
 </template>
