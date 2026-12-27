@@ -174,13 +174,40 @@ aside{flex:1 1 320px;max-width:440px;min-width:0}
   border:1.5px solid var(--ink);font-weight:600}
 .asks:hover{border-color:var(--blue);color:var(--blue)}
 .steps{list-style:none;margin:0;padding:0}
-.steps li{display:flex;align-items:baseline;gap:14px;padding:11px 0;
-  border-top:1.5px solid var(--hair);color:var(--soft)}
+.steps li{border-top:1.5px solid var(--hair);color:var(--soft)}
 .steps li:first-child{border-top:0}
-.steps span{margin-left:auto;font-size:15px}
-.steps .done{color:var(--ink)}
-.steps .now{color:var(--ink);font-weight:600}
-.steps .now span{color:var(--blue)}
+.steps li>div,.steps li>details>summary{display:flex;align-items:baseline;
+  gap:12px;padding:12px 0}
+.steps b{font-weight:400}
+.steps li>div>span,.steps li>details>summary>span{margin-left:auto;
+  font-size:15px}
+.steps summary{cursor:pointer;list-style:none}
+.steps summary::-webkit-details-marker{display:none}
+.steps li>details>summary::before{content:"";width:8px;height:8px;
+  border:solid var(--blue);border-width:0 2px 2px 0;transform:rotate(-45deg);
+  align-self:center;flex:none}
+.steps li>details[open]>summary::before{transform:rotate(45deg)}
+.steps .done,.steps .now,.steps .skipped{color:var(--ink)}
+.steps .now b{font-weight:600}
+.steps .now>*>span,.steps .now summary>span{color:var(--blue);font-weight:600}
+.result{padding:2px 0 20px;color:var(--ink)}
+.made{margin:0;padding:18px 20px;border-radius:14px;background:var(--mist);
+  white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;
+  max-height:460px;overflow-y:auto}
+.older{margin-top:12px}
+.older summary{color:var(--blue);font-weight:600;padding:6px 0;font-size:16px}
+.faces{display:grid;gap:14px;margin-bottom:14px;
+  grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}
+.faces figure{margin:0;min-width:0}
+.faces img{width:100%;aspect-ratio:3/4;object-fit:cover;
+  object-position:50% 25%;border-radius:12px;background:var(--mist)}
+.faces figcaption{margin-top:6px;font-size:15px}
+.costs{margin:0}
+.costs div{display:flex;gap:16px;justify-content:space-between;padding:7px 0}
+.costs dd{margin:0;text-align:right;font-weight:600}
+.costs .total{border-top:1.5px solid var(--line);margin-top:5px;
+  padding-top:11px;font-weight:600}
+.spending h2{font-size:21px;margin-bottom:8px}
 .state{margin:0;padding:18px 20px;border-radius:16px;background:var(--sky)}
 .state b{display:block;font-size:20px}
 .state.turn{background:var(--sand)}
