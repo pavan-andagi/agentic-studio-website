@@ -532,8 +532,8 @@ declare const supabase: {
       bad = true;
     } else if (S.user && S.member && !awake()) {
       text = S.jobs.some(busy)
-        ? 'The studio is asleep. Your work waits, and starts when the pod is on.'
-        : 'The studio is asleep. You can still send work. It starts when the pod is on.';
+        ? 'The studio is asleep. Your work is safe, and goes on when the studio is awake.'
+        : 'The studio is asleep. Send your work anyway, it starts when the studio is awake.';
     }
     notice.textContent = text;
     notice.hidden = !text;
@@ -1839,7 +1839,7 @@ declare const supabase: {
         text: awake() ? 'Next in line' : 'Waiting for the studio',
         more: awake()
           ? 'It starts as soon as no other film is being made.'
-          : 'It starts when the pod is on.',
+          : 'It starts when the studio is awake.',
         look: '',
       };
     if (j.wish)
@@ -1847,21 +1847,23 @@ declare const supabase: {
         text: j.wish === 'stop' ? 'Stopping' : 'Starting again',
         more: awake()
           ? 'This takes a moment.'
-          : 'It happens when the pod is on.',
+          : 'It happens when the studio is awake.',
         look: '',
       };
-    if (!p || p.state === 'starting')
+    if (!p || (p.state === 'starting' && awake()))
       return { text: 'Starting', more: 'This takes about a minute.', look: '' };
-    if (!awake() && p.state !== 'stopped')
-      return {
-        text: 'Paused, the studio is asleep',
-        more: 'What you approved is kept. Start the pod, then press Continue here.',
-        look: '',
-      };
     if (answered(j))
       return {
         text: 'Answer sent',
-        more: 'The studio reads it within a few seconds.',
+        more: awake()
+          ? 'The studio reads it within a few seconds.'
+          : 'The studio is asleep. The film goes on when it is awake.',
+        look: '',
+      };
+    if (!awake() && (p.state === 'working' || p.state === 'starting'))
+      return {
+        text: 'Paused, the studio is asleep',
+        more: 'What you approved is kept. The film goes on by itself when the studio is awake.',
         look: '',
       };
     if (p.state === 'waiting')
@@ -2527,7 +2529,7 @@ declare const supabase: {
     fill(need('#latest'), S.jobs.slice(0, 4));
     const turn = S.jobs.filter(asking);
     const a = need<HTMLAnchorElement>('#asks');
-    a.hidden = !turn.length || !awake();
+    a.hidden = !turn.length;
     a.textContent =
       turn.length === 1
         ? '1 film is waiting for your answer'

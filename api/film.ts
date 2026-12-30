@@ -43,11 +43,16 @@ function answer(status: number, body: object) {
 /** Vercel calls this for every GET request to /api/film. */
 export async function GET(request: Request) {
   const { FILMS_BUCKET, FILMS_REGION, FILMS_ROLE } = process.env;
-  if (!FILMS_BUCKET || !FILMS_REGION || !FILMS_ROLE)
+  if (!FILMS_BUCKET || !FILMS_REGION || !FILMS_ROLE) {
+    /* Only the names that are missing, never a value. */
+    const missing = Object.entries({ FILMS_BUCKET, FILMS_REGION, FILMS_ROLE })
+      .filter(([, value]) => !value)
+      .map(([name]) => name)
+      .join(', ');
     return answer(503, {
-      error:
-        'The website does not know the film storage yet. Set FILMS_BUCKET, FILMS_REGION and FILMS_ROLE on Vercel, then deploy again.',
+      error: `The website cannot reach the film storage. Missing on Vercel: ${missing}. Add this for Production, then deploy again.`,
     });
+  }
 
   const id = new URL(request.url).searchParams.get('id') || '';
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
