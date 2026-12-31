@@ -22,6 +22,7 @@
     <a href="#home" data-nav="home">Home</a>
     <a href="#picture" data-nav="picture">Pictures</a>
     <a href="#video" data-nav="video">Videos</a>
+    <a href="#swap" data-nav="swap">Swap</a>
     <a href="#library" data-nav="library">Library</a>
     <button type="button" class="plain" id="signout">Sign out</button>
   </nav>
@@ -54,12 +55,12 @@
         <span>Start with an idea or your own script. Add your characters.</span>
         <span class="pill">Start with an idea</span></span>
     </a>
-    <div class="door sand">
+    <a class="door sand" href="#swap">
       <span class="two"><img src="media/card-before.webp" alt="" width="540" height="960"><img src="media/card-after.webp" alt="" width="540" height="960"></span>
       <span class="text"><b>Swap in a video</b>
         <span>Change the characters or the background.</span>
-        <span class="soon">Coming next</span></span>
-    </div>
+        <span class="pill">Change a video</span></span>
+    </a>
   </div>
   <a class="asks" id="asks" href="#library" hidden></a>
   <div class="row"><h2>Latest work</h2><a class="link" href="#library">See everything</a></div>
@@ -102,6 +103,27 @@
           <p class="error" role="alert" id="make-error"></p></div>
       </div>
       <aside id="last" aria-live="polite"></aside>
+    </div>
+  </form>
+</template>
+
+<template id="t-swap">
+  <h1>Swap in a video</h1>
+  <p class="tip">The movement and the sound stay. The people, the animals or the place become somebody or something else.</p>
+  <form id="swap">
+    <div class="fields narrow">
+      <div class="file"><span class="lbl">Your video</span>
+        <label class="drop wide"><input type="file" name="clip" accept="video/mp4,video/quicktime,video/webm"><span>Add a video</span><video muted playsinline preload="metadata" hidden></video></label>
+        <p class="hint" id="clip-hint">MP4, MOV or WebM, up to one minute and 50 MB.</p></div>
+      <label class="big"><span class="lbl">A name for it</span>
+        <input type="text" name="title" maxlength="80" placeholder="The door scene with my people"></label>
+      <ol class="how">
+        <li><b>The studio watches it</b> and shows you everybody in it. That costs a few cents.</li>
+        <li><b>You add a picture</b> beside each one who is replaced. The others stay.</li>
+        <li><b>You see one drawn frame</b> of every part, and the price. Only then is it made.</li>
+      </ol>
+      <div><button class="blue" id="swap-go">Find who is in it</button>
+        <p class="error" role="alert" id="swap-error"></p></div>
     </div>
   </form>
 </template>
