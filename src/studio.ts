@@ -37,7 +37,10 @@ interface Options {
   speech?: string;
   style?: string;
   title?: string;
-  /** `picture` when the film starts from one picture instead of a story. */
+  /**
+   * `picture` when the film starts from one picture instead of a story, `swap`
+   * when somebody else is put into a video that exists.
+   */
   start?: string;
   /** `free` for the models on the pod's own graphics card. */
   tier?: string;
@@ -88,6 +91,8 @@ interface Progress {
    * that did not work.
    */
   film?: { key?: string; bytes?: number; wait?: boolean; why?: string };
+  /** The film as it was before a change, the oldest first. */
+  versions?: { key?: string; bytes?: number }[];
 }
 
 /** The links to a finished film, from /api/film. They work for an hour. */
@@ -115,6 +120,36 @@ interface Say {
   usd?: number | null;
 }
 
+/** Somebody in the owner's video, or a place in it. */
+interface Seen {
+  /** `P1`, `P2` for people and animals, `B1`, `B2` for places. */
+  id: string;
+  who: string;
+  /** From and to, in seconds. */
+  seen: [number, number][];
+  path?: string;
+}
+
+/** Everybody in a video, for the question who is replaced by whom. */
+interface Who {
+  seconds: number;
+  /** How many can be changed in one part. */
+  most: number;
+  people: Seen[];
+  places: Seen[];
+  stretches: { from: number; to: number; people: string[]; place?: string }[];
+  /** `second` is the price of one second, `least` the shortest that is paid. */
+  engines: { id: string; name: string; second: number | null; least: number }[];
+}
+
+/** What the owner chose for one of them. The file is uploaded at the end. */
+interface Chosen {
+  file?: File;
+  url?: string;
+  name?: string;
+  words?: string;
+}
+
 /**
  * A question of the studio: a text, things to look at, and the answers it
  * takes. `picks` is filled when one of several has to be chosen.
@@ -135,6 +170,8 @@ interface Ask {
     n: number | null;
     path?: string;
   }[];
+  /** Only for the question who is replaced by whom. */
+  who?: Who;
 }
 
 /** The owner's answer, on its way to the pod. */
@@ -143,6 +180,10 @@ interface Answer {
   send: string;
   shot?: string;
   text?: string;
+  /** Only for the question who is replaced by whom. */
+  picks?: { id: string; name?: string; words?: string; path?: string }[];
+  engine?: string;
+  model?: string;
 }
 
 /**
@@ -162,7 +203,7 @@ interface Job {
   error: string | null;
   usd: number | null;
   progress: Progress | null;
-  wish: 'stop' | 'go' | null;
+  wish: 'stop' | 'go' | 'change' | null;
   answer: Answer | null;
 }
 
@@ -203,6 +244,8 @@ interface FilmOffer {
   }[];
   /** The models on the pod itself, or `null` if there are none. */
   free?: { moves: string[] } | null;
+  /** The models that can put somebody else into a video, or nothing. */
+  swap?: { id: string }[] | null;
   /** Can it enlarge a film to 1080p or 4K? */
   enlarge?: boolean;
   /** Is ComfyUI running? Free models and enlarging need it. */
@@ -273,6 +316,10 @@ declare const supabase: {
     route: string;
     timer: number;
     links: Record<string, { url: string; until: number }>;
+    /** Since when a film has been waiting for the studio to wake up. */
+    since: Record<string, number>;
+    /** Jobs that wait for a pod, and how many are before each. */
+    line: Record<string, number>;
     /** What is typed but not sent, for each tool and each question. */
     words: Record<string, string>;
     last: string | null;
@@ -285,6 +332,8 @@ declare const supabase: {
     made: Record<string, Made>;
     films: Record<string, Film>;
     open: Record<string, boolean>;
+    /** Who replaces whom, while the owner is still choosing. */
+    picks: Record<string, Record<string, Chosen>>;
   }
   const S: State = {
     user: null,
@@ -295,6 +344,8 @@ declare const supabase: {
     route: '',
     timer: 0,
     links: {},
+    line: {},
+    since: {},
     words: {},
     last: null,
     seen: '',
@@ -306,6 +357,7 @@ declare const supabase: {
     made: {},
     films: {},
     open: {},
+    picks: {},
   };
 
   /* ---- small helpers ---------------------------------------------- */
@@ -510,6 +562,21 @@ declare const supabase: {
   }
 
   /**
+   * What happens while the studio is asleep and this job needs it. A machine
+   * is asked for by itself. When that takes long, there is probably none.
+   */
+  function waking(j: Job) {
+    const from =
+      j.status === 'queued'
+        ? new Date(j.created_at).getTime()
+        : (S.since[j.id] = S.since[j.id] || Date.now());
+    const m = (Date.now() - from) / 60000;
+    return m < 15
+      ? 'A machine is being made ready for it. This usually takes 5 to 10 minutes.'
+      : 'This takes longer than usual. Perhaps no machine is free right now. Your work is safe, and the studio keeps trying.';
+  }
+
+  /**
    * The picture models the pod offers. An empty list if it has never been on.
    */
   function models(): Model[] {
@@ -531,8 +598,9 @@ declare const supabase: {
       text = 'This account is not allowed to make anything yet.';
       bad = true;
     } else if (S.user && S.member && !awake()) {
-      text = S.jobs.some(busy)
-        ? 'The studio is asleep. Your work is safe, and goes on when the studio is awake.'
+      const b = S.jobs.filter(busy);
+      text = b.length
+        ? 'The studio is waking up. ' + waking(b[b.length - 1])
         : 'The studio is asleep. Send your work anyway, it starts when the studio is awake.';
     }
     notice.textContent = text;
@@ -562,12 +630,39 @@ declare const supabase: {
       S.jobs = rows.slice(0, n);
       S.studio = ok(r[1]) || null;
       S.member = ok(r[2]) || { active: false, daily_limit: 0 };
-      return sign(
-        S.jobs.map((j) => {
-          return j.thumb_path;
-        }),
-      );
+      return Promise.all([
+        inLine(),
+        sign(
+          S.jobs.map((j) => {
+            return j.thumb_path;
+          }),
+        ),
+      ]).then(() => {});
     });
+  }
+
+  /**
+   * Asks how many jobs of other people are before yours. Only while something
+   * is waiting or being made. Without an answer the page does not name a
+   * number, which is no reason to show an error.
+   */
+  function inLine(): PromiseLike<void> {
+    if (!S.jobs.some(busy)) {
+      S.line = {};
+      return Promise.resolve();
+    }
+    return db.rpc('line').then((r) => {
+      S.line = r.error || !r.data ? {} : r.data;
+    });
+  }
+
+  /**
+   * Where a waiting job is in the line, in words. `Next in line` when nobody
+   * is before it, or when that is not known.
+   */
+  function place(j: Job) {
+    const n = S.line[j.id];
+    return n ? n + ' before you in line' : 'Next in line';
   }
 
   /**
@@ -624,8 +719,8 @@ declare const supabase: {
             ? 'Reading the picture'
             : 'Drawing'
           : awake()
-            ? 'Next in line'
-            : 'Waiting for the studio',
+            ? place(j)
+            : 'Getting a machine ready',
       ),
     );
   }
@@ -757,6 +852,89 @@ declare const supabase: {
       });
   }
 
+  /** Is there nothing being done to it, so that it can be deleted? */
+  function rests(j: Job) {
+    if (j.progress && j.progress.film && j.progress.film.wait) return false;
+    return (
+      j.status === 'done' ||
+      j.status === 'failed' ||
+      (j.kind === 'film' && j.status === 'running' && !busy(j))
+    );
+  }
+
+  /** Shows what went wrong in the bar at the top. */
+  function trouble(text: string) {
+    notice.textContent = text;
+    notice.className = 'notice bad';
+    notice.hidden = false;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /** The Delete button. It asks once more, in its own place. */
+  function deleting(j: Job) {
+    const box = el('span', 'acts');
+    const first = () =>
+      box.replaceChildren(
+        button('Delete', 'line', () => {
+          const yes = button('Delete for good', 'line danger', (b) => {
+            b.disabled = true;
+            b.textContent = 'Deleting';
+            forget(j).catch((e: Error) => {
+              first();
+              trouble(e.message);
+            });
+          });
+          box.replaceChildren(yes, button('Keep it', 'line', first));
+          yes.focus();
+        }),
+      );
+    first();
+    return box;
+  }
+
+  /**
+   * Deletes a piece of work with all its files. A film goes through this
+   * website's own server, because its files are in S3; the rest is in
+   * Supabase, and whose it is, is checked there.
+   */
+  async function forget(j: Job): Promise<void> {
+    if (!S.user) throw new Error('You are signed out.');
+    let uploads: string[] = [];
+    if (j.kind === 'film') {
+      const { data } = await db.auth.getSession();
+      const r = await fetch('/api/film?id=' + j.id, {
+        method: 'DELETE',
+        headers: {
+          Authorization: 'Bearer ' + (data.session?.access_token || ''),
+        },
+      });
+      const got = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(got.error || 'It was not deleted.');
+      uploads = got.uploads || [];
+    } else {
+      const r = await db.rpc('forget', { job: j.id });
+      if (r.error) throw new Error(why(r.error));
+      if (!r.data) throw new Error('It cannot be deleted at the moment.');
+      uploads = r.data.uploads || [];
+    }
+    /* The row is gone, so nothing shows these any more. If this fails, only
+       a little space is lost. */
+    const home = S.user.id + '/' + j.id;
+    const files = db.storage.from('results');
+    try {
+      const l = await files.list(home, { limit: 1000 });
+      const old = (l.data || []).map((f) => home + '/' + f.name);
+      if (old.length) await files.remove(old);
+      if (uploads.length) await db.storage.from('uploads').remove(uploads);
+    } catch {
+      /* see above */
+    }
+    S.jobs = S.jobs.filter((x) => x.id !== j.id);
+    if (S.last === j.id) S.last = null;
+    if (S.route === 'item-' + j.id) location.hash = '#library';
+    return refresh();
+  }
+
   /**
    * Opens the picture page with these words already filled in. Nothing is sent
    * or paid.
@@ -807,11 +985,7 @@ declare const supabase: {
               /* The answer says "attachment", so the page stays open. */
               location.href = f.download;
             })
-            .catch((e: Error) => {
-              notice.textContent = e.message;
-              notice.className = 'notice bad';
-              notice.hidden = false;
-            })
+            .catch((e: Error) => trouble(e.message))
             .then(() => {
               b.disabled = false;
             });
@@ -845,6 +1019,7 @@ declare const supabase: {
           },
         ),
       );
+    if (rests(j)) add(a, deleting(j));
     return a.childNodes.length ? a : null;
   }
 
@@ -1223,6 +1398,7 @@ declare const supabase: {
   /* ---- the video page -------------------------------------------------- */
   /** The nine steps of a film, in words. An unknown one shows its own name. */
   const STEP: Record<string, string> = {
+    who: 'Who is replaced',
     trend: 'Idea',
     plan: 'Plan',
     script: 'Script',
@@ -1810,7 +1986,8 @@ declare const supabase: {
       return {
         text: 'Finished',
         more:
-          j.options && j.options.until === 'images'
+          (p && p.note ? p.note + ' ' : '') +
+          (          j.options && j.options.until === 'images'
             ? 'You asked for the pictures only. They are in the steps below.'
             : f.key
               ? 'Your film is ready' +
@@ -1824,7 +2001,7 @@ declare const supabase: {
                     : '') +
                   'Watch and download it in the studio dashboard, under "' +
                   (p ? p.project : '') +
-                  '".',
+                  '".'),
         look: f.why ? 'bad' : '',
       };
     }
@@ -1836,18 +2013,28 @@ declare const supabase: {
       };
     if (j.status === 'queued')
       return {
-        text: awake() ? 'Next in line' : 'Waiting for the studio',
+        text: awake() ? place(j) : 'Getting a machine ready',
         more: awake()
-          ? 'It starts as soon as no other film is being made.'
-          : 'It starts when the studio is awake.',
+          ? 'It starts as soon as a machine is free for it. Getting another one ready takes up to ten minutes.'
+          : waking(j),
+        look: '',
+      };
+    /* Its machine is busy with another film, or gone. */
+    if (awake() && j.wish !== 'stop' && j.id in S.line)
+      return {
+        text: place(j),
+        more: 'What you approved is kept. The film goes on as soon as a machine is free for it.',
         look: '',
       };
     if (j.wish)
       return {
-        text: j.wish === 'stop' ? 'Stopping' : 'Starting again',
-        more: awake()
-          ? 'This takes a moment.'
-          : 'It happens when the studio is awake.',
+        text:
+          j.wish === 'stop'
+            ? 'Stopping'
+            : j.wish === 'change'
+              ? 'Your change is on its way'
+              : 'Starting again',
+        more: awake() ? 'This takes a moment.' : waking(j),
         look: '',
       };
     if (!p || (p.state === 'starting' && awake()))
@@ -1857,13 +2044,13 @@ declare const supabase: {
         text: 'Answer sent',
         more: awake()
           ? 'The studio reads it within a few seconds.'
-          : 'The studio is asleep. The film goes on when it is awake.',
+          : waking(j),
         look: '',
       };
     if (!awake() && (p.state === 'working' || p.state === 'starting'))
       return {
-        text: 'Paused, the studio is asleep',
-        more: 'What you approved is kept. The film goes on by itself when the studio is awake.',
+        text: 'Paused, getting a machine ready',
+        more: 'What you approved is kept, and the film goes on by itself. ' + waking(j),
         look: '',
       };
     if (p.state === 'waiting')
@@ -1897,6 +2084,12 @@ declare const supabase: {
               '". That step starts again.'
             : 'You stopped it.') +
           ' What you approved is kept. Press Continue when you are ready.',
+        look: '',
+      };
+    if (p.stage === 'who')
+      return {
+        text: 'Watching your video',
+        more: 'The studio looks for everybody in it. This takes about a minute. Then you say who is replaced.',
         look: '',
       };
     return {
@@ -2011,6 +2204,7 @@ declare const supabase: {
    * pictures and videos, a button for each answer, and a box for a change.
    */
   function question(j: Job, q: Ask) {
+    if (q.kind === 'who' && q.who) return whoForm(j, q, q.who);
     const box = el('section', 'ask');
     box.setAttribute('data-id', q.id);
     const err = el('p', 'error');
@@ -2076,6 +2270,313 @@ declare const supabase: {
     return box;
   }
 
+  /**
+   * The question who is replaced by whom. Everybody the studio found in the
+   * video is a card; a picture beside it says who takes that place. Nothing is
+   * uploaded before the button is pressed.
+   */
+  function whoForm(j: Job, q: Ask, who: Who) {
+    const box = el('section', 'ask');
+    box.setAttribute('data-id', q.id);
+    const picks = (S.picks[j.id] = S.picks[j.id] || {});
+    const err = el('p', 'error', q.text);
+    err.setAttribute('role', 'alert');
+    const note = el('p', 'hint');
+    const go = el('button', 'blue', 'Show me first');
+    go.type = 'button';
+    const engine = el('select');
+    const model = el('select');
+    const has = (id: string) => {
+      const p = picks[id];
+      return !!p && !!(p.file || (id[0] === 'B' && (p.words || '').trim()));
+    };
+    const time = (n: number) => (+n).toFixed(1).replace(/\.0$/, '');
+
+    /** The parts that change, and what filming them costs with this model. */
+    function count() {
+      const parts = who.stretches.filter(
+        (s) => s.people.some(has) || (!!s.place && has(s.place)),
+      );
+      who.engines.forEach((e, i) => {
+        const o = engine.options[i];
+        const long = parts.reduce(
+          (n, s) => n + Math.max(e.least || 0, s.to - s.from),
+          0,
+        );
+        o.textContent =
+          e.name +
+          (e.second && long ? ', about ' + money(e.second * long) : '');
+      });
+      const full = who.stretches.filter(
+        (s) => s.people.filter(has).length > who.most,
+      )[0];
+      go.disabled = !parts.length || !!full;
+      note.textContent = full
+        ? 'At most ' +
+          who.most +
+          ' can be changed at the same time. From ' +
+          time(full.from) +
+          ' to ' +
+          time(full.to) +
+          ' seconds there are more.'
+        : parts.length
+          ? parts.length +
+            ' of ' +
+            who.stretches.length +
+            (who.stretches.length === 1 ? ' part changes.' : ' parts change.') +
+            ' First you see one drawn frame of each, which costs a few cents. The video is made after you approve its price.'
+          : 'Add a picture to at least one. Whoever has none stays as they are.';
+    }
+
+    function card(x: Seen) {
+      const place = x.id[0] === 'B';
+      const p = (picks[x.id] = picks[x.id] || {});
+      const w = el('div', 'swapone');
+      const face = el('img');
+      face.alt = '';
+      if (x.path)
+        sign([x.path]).then(() => {
+          face.src = link(x.path!);
+        });
+      const mid = el('div');
+      add(
+        mid,
+        el('b', '', x.who[0].toUpperCase() + x.who.slice(1)),
+        el(
+          'p',
+          'hint',
+          'Seen from ' +
+            x.seen.map((s) => time(s[0]) + ' to ' + time(s[1])).join(', ') +
+            ' seconds',
+        ),
+      );
+      const text = el('input');
+      text.type = 'text';
+      text.maxLength = place ? 500 : 60;
+      text.placeholder = place
+        ? 'Or describe it: a palace courtyard at night'
+        : 'Name of the new one';
+      text.setAttribute('aria-label', text.placeholder);
+      text.value = (place ? p.words : p.name) || '';
+      const drop = el('label', 'drop');
+      const input = el('input');
+      input.type = 'file';
+      input.accept = 'image/jpeg,image/png,image/webp';
+      input.setAttribute('aria-label', 'Picture instead of ' + x.who);
+      const img = el('img');
+      img.alt = '';
+      const away = button('Remove the picture', 'link plainlink', () => {
+        if (p.url) URL.revokeObjectURL(p.url);
+        delete p.file;
+        delete p.url;
+        input.value = '';
+        paint();
+      });
+      add(drop, input, el('span', '', 'Add your picture'), img);
+      function paint() {
+        img.hidden = away.hidden = !p.url;
+        if (p.url) img.src = p.url;
+        else img.removeAttribute('src');
+        drop.classList.toggle('has', !!p.url);
+        /* A place is a picture or a description, somebody has a name. */
+        text.hidden = place ? !!p.url : !p.url;
+        w.classList.toggle('on', has(x.id));
+        count();
+      }
+      input.addEventListener('change', () => {
+        const f = input.files?.[0];
+        if (!f) return;
+        if (p.url) URL.revokeObjectURL(p.url);
+        p.file = f;
+        p.url = URL.createObjectURL(f);
+        const guess = f.name
+          .replace(/\.[^.]*$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+        if (!place && !p.name && /^\p{L}[\p{L}\p{M} ]{1,30}$/u.test(guess))
+          text.value = p.name = guess[0].toUpperCase() + guess.slice(1);
+        paint();
+      });
+      text.addEventListener('input', () => {
+        if (place) p.words = text.value;
+        else p.name = text.value;
+        w.classList.toggle('on', has(x.id));
+        count();
+      });
+      add(mid, text, away);
+      add(w, face, mid, drop);
+      return { w, paint };
+    }
+
+    who.engines.forEach((e) => {
+      const o = el('option', '', e.name);
+      o.value = e.id;
+      add(engine, o);
+    });
+    models().forEach((m) => {
+      const o = el('option', '', m.name);
+      o.value = m.id;
+      add(model, o);
+    });
+    const list = (title: string, xs: Seen[]) => {
+      if (!xs.length) return;
+      const g = el('div', 'swapwho');
+      add(box, el('h3', '', title), g);
+      xs.forEach((x) => {
+        const c = card(x);
+        add(g, c.w);
+        c.paint();
+      });
+    };
+    add(
+      box,
+      el('p', 'turnline', 'Your turn: ' + STEP.who),
+      el('h2', '', 'Who is replaced by whom?'),
+    );
+    list('In your video', who.people);
+    list('Places', who.places);
+    const row = el('div', 'pair');
+    const one = el('label', 'big');
+    const two = el('label', 'big');
+    add(one, el('span', 'lbl', 'Filmed by'), engine);
+    add(two, el('span', 'lbl', 'Frames drawn by'), model);
+    add(row, one, two);
+    add(box, row, note, add(el('div', 'acts'), go), err);
+
+    const lock = (on: boolean) =>
+      all('button,input,select,textarea', box).forEach((x) => {
+        (x as HTMLButtonElement).disabled = on;
+      });
+    const failed = (e: Error) => {
+      lock(false);
+      go.textContent = 'Show me first';
+      count();
+      err.textContent = why(e);
+    };
+    go.addEventListener('click', () => {
+      const on = [...who.people, ...who.places].filter((x) => has(x.id));
+      lock(true);
+      go.textContent = 'Sending';
+      err.textContent = '';
+      Promise.all(
+        on.map(async (x) => {
+          const p = picks[x.id];
+          return {
+            id: x.id,
+            ...(p.name && x.id[0] === 'P' ? { name: p.name.trim() } : {}),
+            ...(p.file
+              ? { path: await upload(p.file) }
+              : { words: (p.words || '').trim() }),
+          };
+        }),
+      )
+        .then((sent) =>
+          answer(j, {
+            id: q.id,
+            send: 'picks',
+            picks: sent,
+            engine: engine.value,
+            model: model.value,
+          }),
+        )
+        .then(undefined, failed);
+    });
+    /* Somebody was missed, or taken for somebody else. */
+    add(
+      box,
+      changeForm(j, q, (a) => {
+        lock(true);
+        answer(j, { id: q.id, ...a }).then(() => {
+          delete S.picks[j.id];
+        }, failed);
+      }),
+    );
+    count();
+    return box;
+  }
+
+  /** The page "Swap in a video": the video, a name, and what happens then. */
+  function swapView() {
+    show('t-swap');
+    const f = need<HTMLFormElement>('#swap');
+    const input = need<HTMLInputElement>('input[name=clip]', f);
+    const title = need<HTMLInputElement>('input[name=title]', f);
+    const err = need('#swap-error');
+    const go = need<HTMLButtonElement>('#swap-go');
+    const v = need<HTMLVideoElement>('video', f);
+    let long = 0;
+    input.addEventListener('change', () => {
+      const file = input.files?.[0];
+      if (v.src) URL.revokeObjectURL(v.src);
+      long = 0;
+      err.textContent = '';
+      v.hidden = !file;
+      input.parentElement!.classList.toggle('has', !!file);
+      if (!file) return v.removeAttribute('src');
+      /* A moment in, because many videos begin black. */
+      v.src = URL.createObjectURL(file) + '#t=0.5';
+    });
+    v.addEventListener('loadedmetadata', () => {
+      long = v.duration || 0;
+    });
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const file = input.files?.[0];
+      const o = films();
+      err.textContent = !file
+        ? 'Add a video.'
+        : file.size > 50e6
+          ? 'This video has ' +
+            size(file.size) +
+            '. At most 50 MB can be sent. Make it shorter, or save it smaller.'
+          : long > 60.5
+            ? 'This video has ' +
+              Math.round(long) +
+              ' seconds. At most 60 are possible.'
+            : /* Nothing said at all: a studio from before the update. */
+              o && o.swap === null
+              ? 'The studio has no model for this at the moment.'
+              : '';
+      if (err.textContent || !file || !S.user) return;
+      go.disabled = true;
+      go.textContent = 'Uploading';
+      const end = /\.(mov|webm)$/i.exec(file.name);
+      const path =
+        S.user.id +
+        '/' +
+        crypto.randomUUID() +
+        (end ? end[0].toLowerCase() : '.mp4');
+      db.storage
+        .from('uploads')
+        .upload(path, file, { contentType: file.type || 'video/mp4' })
+        .then((r) => {
+          ok(r);
+          return db
+            .from('jobs')
+            .insert({
+              kind: 'film',
+              prompt:
+                title.value.trim() ||
+                file.name.replace(/\.[^.]*$/, '').slice(0, 80),
+              options: { start: 'swap' },
+              source_path: path,
+            })
+            .select(COLS)
+            .single();
+        })
+        .then((r) => {
+          const j: Job = ok(r);
+          S.jobs.unshift(j);
+          location.hash = '#item-' + j.id;
+        })
+        .then(undefined, (bad) => {
+          err.textContent = why(bad);
+          go.disabled = false;
+          go.textContent = 'Find who is in it';
+        });
+    });
+  }
+
   /** The studio's own title of a question, in plainer words. */
   function heading(q: Ask) {
     if (q.stage === 'trend' && q.picks.length) return 'Which idea do you like?';
@@ -2111,7 +2612,17 @@ declare const supabase: {
     t.addEventListener('input', () => {
       S.words['ask' + q.id] = t.value;
     });
-    add(l, el('span', 'lbl', 'Should something change?'), t);
+    const who = q.kind === 'who';
+    add(
+      l,
+      el(
+        'span',
+        'lbl',
+        who ? 'Is somebody missing or wrong?' : 'Should something change?',
+      ),
+      t,
+    );
+    if (who) t.placeholder = 'The boy in the red shirt at 14 seconds is missing';
     if (q.shots.length > 1) {
       const w = el('label');
       q.shots.forEach((id) => {
@@ -2139,7 +2650,13 @@ declare const supabase: {
     return add(
       f,
       l,
-      el('p', 'hint', 'A change makes this step again and can cost a little.'),
+      el(
+        'p',
+        'hint',
+        who
+          ? 'The studio looks at the video again. That costs a few cents.'
+          : 'A change makes this step again and can cost a little.',
+      ),
       b,
     );
   }
@@ -2193,6 +2710,7 @@ declare const supabase: {
       image: 'Pictures',
       video: 'Filming',
       audio: 'Voices',
+      music: 'Music',
     };
     const rows: [string, string][] = Object.entries((p && p.costs) || {}).map(
       ([k, usd]) => [names[k] || k, money(usd)],
@@ -2252,23 +2770,26 @@ declare const supabase: {
    * Asks this website's own server for the links to a finished film. They are
    * kept for 50 minutes, a little less than they work.
    * @param anew Ask even if there are links, because they stopped working.
+   * @param v An earlier version, counted from 1. 0 is the film as it is now.
    */
-  async function filmLinks(j: Job, anew = false): Promise<Film> {
-    const old = S.films[j.id];
+  async function filmLinks(j: Job, anew = false, v = 0): Promise<Film> {
+    const p = j.progress;
+    const at = j.id + '/' + (v || (p?.versions || []).length + 1);
+    const old = S.films[at];
     if (old && !anew && Date.now() - old.at < 3000000) return old;
     const { data } = await db.auth.getSession();
-    const r = await fetch('/api/film?id=' + j.id, {
+    const r = await fetch('/api/film?id=' + j.id + (v ? '&v=' + v : ''), {
       headers: {
         Authorization: 'Bearer ' + (data.session?.access_token || ''),
       },
     });
     const got = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(got.error || 'The film did not load.');
-    return (S.films[j.id] = { ...got, at: Date.now() });
+    return (S.films[at] = { ...got, at: Date.now() });
   }
 
   /** The player of a finished film. Its picture stands there until it plays. */
-  function player(j: Job) {
+  function player(j: Job, version = 0) {
     const box = el('div');
     const v = el('video', 'shown film');
     const bad = el('p', 'error');
@@ -2277,14 +2798,14 @@ declare const supabase: {
     v.playsInline = true;
     v.preload = 'metadata';
     v.setAttribute('aria-label', 'Your film');
-    if (link(j.thumb_path)) v.poster = link(j.thumb_path);
+    if (!version && link(j.thumb_path)) v.poster = link(j.thumb_path);
     let tried = 0;
     let at = 0;
     v.addEventListener('timeupdate', () => {
       if (v.currentTime) at = v.currentTime;
     });
     const load = (anew: boolean) =>
-      filmLinks(j, anew).then(
+      filmLinks(j, anew, version).then(
         (f) => {
           const on = !v.paused;
           v.src = f.watch;
@@ -2311,6 +2832,98 @@ declare const supabase: {
     return add(box, v, bad);
   }
 
+  /** The film as it was before each change, to watch or to download. */
+  function versions(j: Job, left: HTMLElement) {
+    const old = (j.progress && j.progress.versions) || [];
+    if (!old.length) return null;
+    const box = el('section', 'versions');
+    add(box, el('h2', 'lbl', 'Earlier versions'));
+    old.forEach((f, i) => {
+      if (!f.key) return;
+      add(
+        box,
+        add(
+          el('div', 'acts'),
+          el('b', '', 'Version ' + (i + 1)),
+          button('Watch', 'line', () => {
+            left.replaceChildren(
+              el('p', 'meta', 'Version ' + (i + 1)),
+              player(j, i + 1),
+            );
+            left.scrollIntoView({ behavior: 'smooth' });
+          }),
+          button('Download', 'line', (b) => {
+            b.disabled = true;
+            filmLinks(j, false, i + 1)
+              .then((l) => {
+                location.href = l.download;
+              })
+              .catch((e: Error) => trouble(e.message))
+              .then(() => {
+                b.disabled = false;
+              });
+          }),
+        ),
+      );
+    });
+    return box;
+  }
+
+  /**
+   * The "What should change?" box of a finished film. The studio reads it and
+   * makes only the steps again that it touches.
+   */
+  function remake(j: Job) {
+    const f = el('form', 'changebox');
+    const l = el('label');
+    const t = el('textarea');
+    const b = el('button', 'blue', 'Change the film');
+    const e = el('p', 'error');
+    const id = 'remake' + j.id;
+    e.setAttribute('role', 'alert');
+    t.rows = 2;
+    t.maxLength = 4000;
+    t.placeholder = 'The music is too loud. In shot 2 the dog should jump.';
+    t.value = S.words[id] || '';
+    t.addEventListener('input', () => {
+      S.words[id] = t.value;
+    });
+    f.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (!t.value.trim()) {
+        e.textContent = 'Say what should change.';
+        return;
+      }
+      b.disabled = true;
+      e.textContent = '';
+      db.rpc('change_film', { job: j.id, said: t.value.trim() }).then((r) => {
+        b.disabled = false;
+        if (r.error || !r.data) {
+          e.textContent = r.error
+            ? why(r.error)
+            : 'It was not taken. Perhaps your jobs for today are used up, or the studio takes no new work right now.';
+          return;
+        }
+        delete S.words[id];
+        t.value = '';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        refresh();
+      });
+    });
+    add(l, el('span', 'lbl', 'What should change?'), t);
+    return add(
+      f,
+      l,
+      el(
+        'p',
+        'hint',
+        'Only the steps it touches are made again. New pictures and sound cost a little; before anything is filmed, you see the price and decide. The film as it is now stays as an earlier version.',
+      ),
+      b,
+      e,
+    );
+  }
+
   /** The page of one film: its newest picture, its steps and its buttons. */
   function filmView(j: Job) {
     const left = el('div', 'show');
@@ -2332,7 +2945,10 @@ declare const supabase: {
     const box = el('p', 'state ' + s.look);
     box.setAttribute('role', 'status');
     add(side, add(box, el('b', '', s.text), document.createTextNode(s.more)));
-    add(side, actions(j), steps(j), spending(j));
+    add(side, actions(j), versions(j, left));
+    if (j.status === 'done' && p && p.project && !(p.film && p.film.wait))
+      add(side, remake(j));
+    add(side, steps(j), spending(j));
     add(side, el('p', 'meta', 'Film, ' + day(j.created_at)));
     view.replaceChildren(add(el('div', 'item'), left, side));
     if (q) view.prepend(question(j, q));
@@ -2514,6 +3130,7 @@ declare const supabase: {
     });
     if (r === 'picture') return pictureView();
     if (r === 'video') return videoView();
+    if (r === 'swap') return swapView();
     if (r === 'library') {
       show('t-library');
       fill(need('#all'), S.jobs);
@@ -2594,6 +3211,8 @@ declare const supabase: {
       S.jobs.map((j) => {
         return [j.id, j.status, j.wish, j.answer, j.progress, j.thumb_path];
       }),
+      S.line,
+      awake() ? '' : S.jobs.filter(busy).map(waking),
     ]);
     const same = now === S.seen;
     S.seen = now;
@@ -2605,16 +3224,20 @@ declare const supabase: {
       return;
     }
     if (S.route === 'video') return offerFilm();
+    if (S.route === 'swap') return;
     if (same) return;
     const t = find<HTMLTextAreaElement>('textarea', view);
     /* Not under somebody's hands: a text half typed, a video playing. */
     const film = S.jobs.filter((x) => 'item-' + x.id === S.route)[0];
-    if (film && film.progress?.film?.key && find('.film', view)) return;
+    const seen = find('.film', view);
+    if (film && film.status === 'done' && film.progress?.film?.key && seen)
+      return;
     const open = film && asking(film) && find('.ask', view);
     if (open && open.getAttribute('data-id') === film.progress!.ask) return;
     if (S.route.indexOf('item-') === 0 && t && t.value && !find('.ask', view))
       return;
-    if (S.route === 'library') fill(need('#all'), S.jobs);
+    const lib = find('#all');
+    if (S.route === 'library' && lib) fill(lib, S.jobs);
     else draw();
   }
 
@@ -2624,6 +3247,7 @@ declare const supabase: {
    * otherwise every 25. This is the polling you see as GET.
    */
   function refresh(): Promise<void> {
+    if (awake()) S.since = {};
     clearTimeout(S.timer);
     if (!S.user) return Promise.resolve();
     return load()
@@ -2733,6 +3357,7 @@ declare const supabase: {
     S.films = {};
     S.last = null;
     S.member = S.studio = null;
+    S.line = {};
     S.seen = '';
     S.route = location.hash.slice(1) || 'home';
     setTimeout(() => {
