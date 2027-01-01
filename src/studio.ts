@@ -1240,12 +1240,16 @@ declare const supabase: {
   }
 
   /**
-   * What reading a picture, or a video, has cost so far, on average. Claude is paid by how
-   * much it reads and writes, so there is no fixed price.
+   * What reading a picture, or a video with this model, has cost so far, on
+   * average. Claude is paid by how much it reads and writes, so there is no
+   * fixed price.
    */
-  function reading(clip = false) {
+  function reading(clip = false, model = '') {
     const paid = S.jobs.filter((j) => {
-      return j.kind === 'propose' && fromClip(j) === clip && j.usd;
+      return j.kind === 'propose' &&
+        fromClip(j) === clip &&
+        (!clip || (j.options!.writer || '') === model) &&
+        j.usd;
     });
     return paid.length
       ? paid.reduce((sum, j) => {
@@ -1455,6 +1459,7 @@ declare const supabase: {
     style: HTMLSelectElement;
     engine: HTMLSelectElement;
     writer: HTMLSelectElement;
+    reader: HTMLSelectElement;
     model: HTMLSelectElement;
     start: RadioNodeList;
     tier: RadioNodeList;
@@ -1735,6 +1740,14 @@ declare const supabase: {
       ]),
     );
     choices(
+      x.reader,
+      ((o && o.writers) || []).map((w) => [
+        w.id,
+        w.name + (w.note ? ', ' + w.note : ''),
+      ]),
+    );
+    hide('reader-row', !clip || !x.reader.options.length);
+    choices(
       x.model,
       models().map((m) => [m.id, m.name + ', ' + each(m, o)]),
     );
@@ -1835,7 +1848,7 @@ declare const supabase: {
     const go = need<HTMLButtonElement>('#film-go');
     if (go.textContent !== 'Sending') {
       go.disabled = !clip && !!S.studio && !o;
-      const usd = reading(true);
+      const usd = reading(true, x.reader.value);
       go.textContent = clip
         ? 'Write the script' + (usd ? ', about ' + money(usd) : '')
         : 'Start the film';
@@ -2083,6 +2096,7 @@ declare const supabase: {
           options: {
             start: 'clip',
             title: file.name.replace(/\.[^.]*$/, '').slice(0, 80),
+            ...(x.reader.value ? { writer: x.reader.value } : {}),
           },
         }).then(
           (j) => {
