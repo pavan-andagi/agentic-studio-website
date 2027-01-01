@@ -843,7 +843,7 @@ declare const supabase: {
 
   /* ---- saving, copying, cancelling ----------------------------------- */
   /**
-   * Downloads the full picture to the visitor's computer. The file gets the
+   * Downloads the full picture, or the script. The file gets the
    * job's own words as its name.
    * @param b The button, switched off while it works.
    */
@@ -851,26 +851,28 @@ declare const supabase: {
     const path = j.result_path;
     if (!path) return;
     const ext = path.slice(path.lastIndexOf('.'));
+    const name =
+      (title(j)
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim()
+        .slice(0, 50)
+        .trim() || 'picture') + ext;
     b.disabled = true;
+    b.textContent = 'Downloading';
+    /* A real address that says "this is a file to keep". Phones, and the
+       browsers inside chat apps, often ignore a file made in the page. */
     db.storage
       .from('results')
-      .download(path)
+      .createSignedUrls([path], 600, { download: name })
       .then((r) => {
+        const x = ok(r)[0];
+        if (!x || !x.signedUrl) throw new Error('no link');
         const a = el('a');
-        const u = URL.createObjectURL(ok(r));
-        a.href = u;
-        a.download =
-          (title(j)
-            .replace(/[^\p{L}\p{N}]+/gu, ' ')
-            .trim()
-            .slice(0, 50)
-            .trim() || 'picture') + ext;
+        a.href = x.signedUrl;
         document.body.appendChild(a);
         a.click();
         a.remove();
-        setTimeout(() => {
-          URL.revokeObjectURL(u);
-        }, 60000);
+        b.textContent = fromClip(j) ? 'Download the script' : 'Download';
       })
       .catch(() => {
         b.textContent = 'Could not download, try again';
