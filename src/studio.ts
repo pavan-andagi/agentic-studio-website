@@ -363,6 +363,8 @@ declare const supabase: {
     draft: { kind: Kind; prompt: string } | null;
     sync: (() => void) | null;
     version: string;
+  /** The public address of this website, if it is known. */
+  site: string;
     looked: number;
     made: Record<string, Made>;
     films: Record<string, Film>;
@@ -389,6 +391,7 @@ declare const supabase: {
     draft: null,
     sync: null,
     version: '',
+    site: '',
     looked: 0,
     made: {},
     films: {},
@@ -3597,7 +3600,8 @@ declare const supabase: {
     S.looked = Date.now();
     fetch('/version.json', { cache: 'no-store' })
       .then((r) => r.json())
-      .then((d: { version: string }) => {
+      .then((d: { version: string; site?: string }) => {
+        S.site = d.site || '';
         if (!S.version) S.version = d.version;
         if (S.version === d.version || find('#newer')) return;
         const b = button('A new version is ready. Reload', 'newer', () => {
@@ -3659,9 +3663,13 @@ declare const supabase: {
     if (!m.given.length) add(list, el('li', '', 'Nothing yet.'));
   }
 
-  /** The address that lets one person in. */
+  /**
+   * The address that lets one person in. Always on the public site: the page
+   * may be open on a preview, and guests cannot open those.
+   */
   function inviteLink(code: string) {
-    return location.origin + location.pathname + '#join-' + code;
+    const at = S.site ? 'https://' + S.site : location.origin;
+    return at + location.pathname + '#join-' + code;
   }
 
   /** The owner's page: who is here, what they have, and letting people in. */

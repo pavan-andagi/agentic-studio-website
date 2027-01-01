@@ -25,5 +25,8 @@ writeFileSync(
   'dist/version.json',
   JSON.stringify({
     version: process.env.VERCEL_GIT_COMMIT_SHA || String(Date.now()),
+    /* The public address. Previews have others, which only the owner of
+       the Vercel project can open. */
+    site: process.env.VERCEL_PROJECT_PRODUCTION_URL || '',
   }),
 );
