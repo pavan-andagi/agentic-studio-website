@@ -239,6 +239,8 @@ interface FilmOffer {
     id: string;
     name: string;
     usd_second: number | null;
+    /** The price when a shot starts on a picture. */
+    usd_start?: number | null;
     /** `blender`, `words` or both. */
     moves?: string[];
   }[];
@@ -534,6 +536,11 @@ declare const supabase: {
     propose: 'Prompt',
     film: 'Film',
   };
+  /** Was a video read for it, and not a picture? */
+  function fromClip(j: Job) {
+    return !!j.options && j.options.start === 'clip';
+  }
+
   /**
    * The name to show for a job: the words that were typed, or a standard name
    * if there were none.
@@ -544,7 +551,8 @@ declare const supabase: {
     if (j.kind === 'film') return 'Film from a script';
     if (j.kind === 'swap') return 'A new character';
     if (j.kind === 'swapkeep') return 'Same outfit, new person';
-    if (j.kind === 'propose') return 'Prompt from a picture';
+    if (j.kind === 'propose')
+      return fromClip(j) ? 'Script from a video' : 'Prompt from a picture';
     return 'Picture';
   }
 
@@ -716,7 +724,9 @@ declare const supabase: {
         '',
         j.status === 'running'
           ? j.kind === 'propose'
-            ? 'Reading the picture'
+            ? fromClip(j)
+              ? 'Watching the video, a few minutes'
+              : 'Reading the picture'
             : 'Drawing'
           : awake()
             ? place(j)
@@ -945,6 +955,25 @@ declare const supabase: {
     else location.hash = '#picture';
   }
 
+  /** Puts the script that was read from a video into the film form. */
+  function remakeClip(j: Job, b: HTMLButtonElement) {
+    b.disabled = true;
+    db.storage
+      .from('results')
+      .download(j.result_path || '')
+      .then((r) => ok(r).text())
+      .then(
+        (text: string) => {
+          S.words.film = text;
+          location.hash = '#video';
+        },
+        () => {
+          b.disabled = false;
+          trouble('The script could not be opened. Try again.');
+        },
+      );
+  }
+
   /**
    * The buttons that fit a job right now: Cancel while it waits, Download when
    * it is done, and so on. `null` if there are none.
@@ -961,9 +990,13 @@ declare const supabase: {
     if (j.status === 'done' && j.kind === 'propose')
       add(
         a,
-        button('Make this picture', 'dark', () => {
-          reuse(j);
-        }),
+        fromClip(j)
+          ? button('Make this film', 'dark', (b) => {
+              remakeClip(j, b);
+            })
+          : button('Make this picture', 'dark', () => {
+              reuse(j);
+            }),
         button('Copy', 'line', (b) => {
           copy(j.result_text || '', b);
         }),
@@ -971,9 +1004,13 @@ declare const supabase: {
     if (j.status === 'done' && j.result_path)
       add(
         a,
-        button('Download', 'dark', (b) => {
-          save(j, b);
-        }),
+        button(
+          fromClip(j) ? 'Download the script' : 'Download',
+          fromClip(j) ? 'line' : 'dark',
+          (b) => {
+            save(j, b);
+          },
+        ),
       );
     if (j.kind === 'film' && j.progress && j.progress.film?.key)
       add(
@@ -1203,12 +1240,12 @@ declare const supabase: {
   }
 
   /**
-   * What reading a picture has cost so far, on average. Claude is paid by how
+   * What reading a picture, or a video, has cost so far, on average. Claude is paid by how
    * much it reads and writes, so there is no fixed price.
    */
-  function reading() {
+  function reading(clip = false) {
     const paid = S.jobs.filter((j) => {
-      return j.kind === 'propose' && j.usd;
+      return j.kind === 'propose' && fromClip(j) === clip && j.usd;
     });
     return paid.length
       ? paid.reduce((sum, j) => {
@@ -1422,6 +1459,7 @@ declare const supabase: {
     start: RadioNodeList;
     tier: RadioNodeList;
     one: HTMLInputElement;
+    clip: HTMLInputElement;
     until: HTMLSelectElement;
     moves: HTMLSelectElement;
     review: HTMLSelectElement;
@@ -1476,7 +1514,16 @@ declare const supabase: {
    */
   function script(
     text: string,
-  ): { shots: number; seconds: number; title: string } | null {
+  ): {
+    shots: number;
+    seconds: number;
+    title: string;
+    /** The shots that start on a picture: their names, and what happens. */
+    first: { id: string; what: string }[];
+    /** `none` when the script has its own look, as one from a video does. */
+    style: string;
+    shape: string;
+  } | null {
     if (text.trim()[0] !== '{') return null;
     try {
       const d = JSON.parse(text);
@@ -1489,6 +1536,15 @@ declare const supabase: {
           0,
         ),
         title: String(d.title || '').slice(0, 80),
+        first: d.shots
+          .map((x: Record<string, unknown> | null, i: number) => ({
+            id: String((x && x.id) || 's' + String(i + 1).padStart(2, '0')),
+            what: String((x && (x.beat || x.motion_prompt)) || ''),
+            on: x && x.start_from,
+          }))
+          .filter((x: { on: unknown }) => x.on !== 'previous_last_frame'),
+        style: String(d.style || ''),
+        shape: String(d.shape || ''),
       };
     } catch {
       return null;
@@ -1525,6 +1581,14 @@ declare const supabase: {
   }
 
   /**
+   * What a second of film costs with this model. Starting on a picture has
+   * its own price, because no drawing is sent along.
+   */
+  function second(e: FilmOffer['engines'][0], start: boolean) {
+    return start && e.usd_start ? e.usd_start : e.usd_second;
+  }
+
+  /**
    * Puts what the pod offers into the video form, and hides what would change
    * nothing with the other choices: a free film has no paid model to choose,
    * and a film without shots has no camera.
@@ -1547,25 +1611,59 @@ declare const supabase: {
     if (o && o.free && !o.engines.length) x.tier.value = 'free';
     const free = x.tier.value === 'free';
     hide(
-      'start-row',
+      'start-picture',
       !o || !usual || !(o.free || o.engines.some((e) => fromPicture(e))),
     );
-    if (need('#start-row').hidden) x.start.value = 'story';
+    if (need('#start-picture').hidden && x.start.value === 'picture')
+      x.start.value = 'story';
+    const clip = x.start.value === 'clip';
     const one = x.start.value === 'picture';
-    need('#story-label').textContent = one
-      ? 'What should move?'
-      : 'What happens?';
-    x.story.placeholder = one
-      ? 'The camera moves slowly closer. The lantern flickers in the wind.'
-      : 'A giant, as high as a mountain, kneels before a queen by a river. The camera flies round him to his shoulder. Two shots, about 15 seconds.';
+    /** Shots that start on a picture of their own. */
+    const own = !one && !!all('#shots .who.full').length;
+    hide('clip-row', !clip);
+    hide('film-only', clip);
+    hide('film-price', clip);
+    need('#story-label').textContent = clip
+      ? 'What should be different? You can leave this empty.'
+      : one
+        ? 'What should move?'
+        : 'What happens?';
+    x.story.rows = clip ? 3 : 7;
+    x.story.placeholder = clip
+      ? 'The same scene, with a white horse in the snow.'
+      : one
+        ? 'The camera moves slowly closer. The lantern flickers in the wind.'
+        : 'A giant, as high as a mountain, kneels before a queen by a river. The camera flies round him to his shoulder. Two shots, about 15 seconds.';
     hide('cast-row', one);
     hide('writer-row', one);
-    need('#step-one').replaceChildren(
-      el('b', '', one ? '1. The studio prepares.' : '1. The studio writes.'),
-      one
-        ? ' Your picture, and your words for the video model.'
-        : ' Idea, plan, script and characters.',
-    );
+    const say: [string, string][] = clip
+      ? [
+          ['1. The studio watches it.', ' Every shot, the camera and the look.'],
+          ['2. You get the script.', ' You can read it, copy it and download it.'],
+          [
+            '3. You decide.',
+            ' "Make this film" puts it into this form. Nothing is filmed before that.',
+          ],
+        ]
+      : [
+          one
+            ? [
+                '1. The studio prepares.',
+                ' Your picture, and your words for the video model.',
+              ]
+            : ['1. The studio writes.', ' Idea, plan, script and characters.'],
+          [
+            '2. You approve each step.',
+            " The film's page shows you what was made and asks. Approve it, or say what to change.",
+          ],
+          [
+            '3. It films the shots.',
+            ' No shot is filmed before you approve.',
+          ],
+        ];
+    ['one', 'two', 'three'].forEach((n, i) => {
+      need('#step-' + n).replaceChildren(el('b', '', say[i][0]), say[i][1]);
+    });
     hide('one-row', !one);
     need('#tier-hint').textContent = !free
       ? ''
@@ -1576,16 +1674,27 @@ declare const supabase: {
     choices(
       x.engine,
       (o ? o.engines : [])
-        .filter((e) => !one || fromPicture(e))
+        /* If none is known to do it, as before the studio's first run after an
+           update, all are shown: the studio itself says no before it costs. */
+        .filter(
+          (e) =>
+            !(one || own) ||
+            fromPicture(e) ||
+            !o!.engines.some((n) => fromPicture(n)),
+        )
         .map((e) => [
           e.id,
           e.name +
-            (e.usd_second
-              ? ', about ' + money(e.usd_second) + ' a second'
+            (second(e, one || own)
+              ? ', about ' + money(second(e, one || own)!) + ' a second'
               : ''),
         ]),
     );
+    const d = one || clip ? null : script(x.story.value);
     choices(x.style, [
+      ...(d && d.style === 'none'
+        ? ([['none', 'As the script describes it']] as [string, string][])
+        : []),
       ['', 'Like a real film'],
       ...(o ? o.styles : [])
         .filter((n) => n !== 'photographic')
@@ -1600,7 +1709,8 @@ declare const supabase: {
         .filter(
           (u) =>
             OUT[u] &&
-            (x.style.value || (u !== 'finish' && u !== 'render')) &&
+            ((x.style.value && x.style.value !== 'none') ||
+              (u !== 'finish' && u !== 'render')) &&
             !(one && u === 'images'),
         )
         .map((u) => [u, OUT[u][0]]),
@@ -1609,7 +1719,7 @@ declare const supabase: {
     need('#until-hint').textContent = (OUT[x.until.value] || ['', ''])[1];
     const still = x.until.value === 'images';
 
-    const speaks = o && !free && !one ? Object.entries(o.languages) : [];
+    const speaks = o && !free && !one && !own ? Object.entries(o.languages) : [];
     choices(x.speech, [
       ['', 'No'],
       ...speaks.map(([id, name]): [string, string] => [id, 'Yes, in ' + name]),
@@ -1636,7 +1746,12 @@ declare const supabase: {
     const by = free
       ? o && o.free
       : o && o.engines.filter((e) => e.id === x.engine.value)[0];
-    const moves = ((by && by.moves) || []).filter((m) => !one || m === 'words');
+    const moves = ((by && by.moves) || []).filter(
+      (m) =>
+        (!(one || own) || m === 'words') &&
+        /* The lips follow a drawing, never the words alone. */
+        !(x.speech.value && m === 'words' && by!.moves!.length > 1),
+    );
     choices(
       x.moves,
       moves.map((m) => [
@@ -1646,7 +1761,7 @@ declare const supabase: {
           : 'The words of the script',
       ]),
     );
-    hide('moves-row', still || one || !moves.length);
+    hide('moves-row', still || one || own || !moves.length);
     const name = free ? 'The free model' : (by as { name?: string })?.name;
     need('#moves-hint').textContent =
       x.moves.value === 'blender'
@@ -1716,10 +1831,16 @@ declare const supabase: {
     );
     hide('fps-row', !free);
 
-    estimate();
+    if (!clip) estimate();
     const go = need<HTMLButtonElement>('#film-go');
-    if (go.textContent !== 'Sending') go.disabled = !!S.studio && !o;
-    if (S.studio && S.studio.seen_at && !o)
+    if (go.textContent !== 'Sending') {
+      go.disabled = !clip && !!S.studio && !o;
+      const usd = reading(true);
+      go.textContent = clip
+        ? 'Write the script' + (usd ? ', about ' + money(usd) : '')
+        : 'Start the film';
+    }
+    if (S.studio && S.studio.seen_at && !o && !clip)
       need('#film-error').textContent =
         'This studio cannot make films yet. Update it and start it again.';
   }
@@ -1749,9 +1870,11 @@ declare const supabase: {
     const free = x.tier.value === 'free';
     const still = x.until.value === 'images';
     const one = x.start.value === 'picture';
-    const second = engine && engine.usd_second;
+    const own = !one && !!all('#shots .who.full').length;
+    const each_ =
+      engine && second(engine, one || own || x.moves.value === 'words');
     const long = one ? Number(x.seconds.value) : d && d.seconds;
-    const film = second && long && !free && !still ? second * long : null;
+    const film = each_ && long && !free && !still ? each_ * long : null;
     const rows: [string, string][] = [];
     /* A film from one picture has no idea, plan or script to write. */
     if (!one)
@@ -1773,8 +1896,8 @@ declare const supabase: {
           ? 'free'
           : film
             ? 'about ' + money(film)
-            : second
-              ? money(second) + ' a second'
+            : each_
+              ? money(each_) + ' a second'
               : 'price not known',
       ]);
     if (film && !one && writer && writer.usd)
@@ -1860,34 +1983,86 @@ declare const supabase: {
     const box = need('#cast');
     const hint = need('#story-hint');
     const err = need('#film-error');
+    const wrong = clipField(x.clip, err);
     character(box);
     x.story.value = S.words.film || '';
+    let known = '';
+
+    /**
+     * One place for a picture for every shot of a pasted script. They stay
+     * while the words are edited, and change only when the shots do.
+     */
+    function shots(d: ReturnType<typeof script>) {
+      const row = need('#shots-row');
+      const list = need('#shots');
+      const now = d ? d.first.map((s) => s.id).join('|') : '';
+      row.hidden = !now;
+      if (now === known) return;
+      known = now;
+      list.replaceChildren();
+      if (!d) return;
+      /* What a script from a video says about itself, once. */
+      if (d.shape) x.shape.value = d.shape === 'wide' ? 'wide' : 'tall';
+      if (d.style === 'none') x.style.setAttribute('data-list', '');
+      d.first.forEach((s, i) => {
+        const w = el('div', 'who');
+        const l = el('label', 'drop');
+        const input = el('input');
+        const img = el('img');
+        input.type = 'file';
+        input.accept = 'image/jpeg,image/png,image/webp';
+        input.setAttribute('data-shot', s.id);
+        input.setAttribute('aria-label', 'Picture for shot ' + (i + 1));
+        img.alt = '';
+        img.hidden = true;
+        const away = button('Remove', 'link plainlink', () => {
+          input.value = '';
+          preview(input);
+          w.classList.remove('full');
+          away.hidden = true;
+          offerFilm();
+        });
+        away.hidden = true;
+        input.addEventListener('change', () => {
+          preview(input);
+          const has = !!input.files?.[0];
+          w.classList.toggle('full', has);
+          away.hidden = !has;
+        });
+        add(l, input, el('span', '', 'Shot ' + (i + 1)), img);
+        const what = el('span', 'hint', s.what.slice(0, 60));
+        what.title = s.what;
+        add(list, add(w, l, what, away));
+      });
+    }
 
     function read() {
-      const d = x.start.value === 'picture' ? null : script(x.story.value);
+      const d = x.start.value === 'story' ? script(x.story.value) : null;
+      shots(d);
       need('#cast-hint').textContent =
-        "You don't have to add pictures. Without one, the studio draws the character." +
-        (d
-          ? ' To use your own picture for a shot, name it like the shot, such as "s01".'
-          : '');
+        "You don't have to add pictures. Without one, the studio draws the character.";
       hint.className = 'hint' + (d ? ' good' : '');
       hint.textContent = d
         ? 'Finished script found: ' +
           d.shots +
           (d.shots === 1 ? ' shot' : ' shots') +
           '. It is filmed as written.'
-        : x.start.value === 'picture'
+        : x.start.value !== 'story'
           ? 'Write it in any language.'
           : 'Write it in any language, or paste a finished script.';
     }
     x.story.addEventListener('input', () => {
-      S.words.film = x.story.value;
+      S.words[x.start.value === 'clip' ? 'clip' : 'film'] = x.story.value;
       err.textContent = '';
       read();
       offerFilm();
     });
-    f.addEventListener('change', () => {
+    f.addEventListener('change', (e) => {
       err.textContent = '';
+      /* What should differ from a video is no story, so each keeps its own. */
+      if ((e.target as HTMLInputElement).name === 'start')
+        x.story.value =
+          S.words[x.start.value === 'clip' ? 'clip' : 'film'] || '';
       read();
       offerFilm();
     });
@@ -1895,6 +2070,33 @@ declare const supabase: {
     f.addEventListener('submit', (e) => {
       e.preventDefault();
       const text = x.story.value.trim();
+      const go = need<HTMLButtonElement>('#film-go');
+      if (x.start.value === 'clip') {
+        const file = x.clip.files?.[0];
+        err.textContent = wrong();
+        if (err.textContent || !file) return;
+        go.disabled = true;
+        go.textContent = 'Sending';
+        return void sendClip(file, {
+          kind: 'propose',
+          prompt: text.slice(0, 7500) || null,
+          options: {
+            start: 'clip',
+            title: file.name.replace(/\.[^.]*$/, '').slice(0, 80),
+          },
+        }).then(
+          (j) => {
+            S.words.clip = '';
+            location.hash = '#item-' + j.id;
+          },
+          (bad) => {
+            err.textContent = why(bad);
+            go.disabled = false;
+            go.textContent = '';
+            offerFilm();
+          },
+        );
+      }
       const one = x.start.value === 'picture';
       const d = one ? null : script(text);
       const own = x.one.files && x.one.files[0];
@@ -1902,10 +2104,18 @@ declare const supabase: {
         ? own
           ? [{ file: own, name: 'picture' }]
           : []
-        : all('.who.full', box).map((w) => ({
-            file: need<HTMLInputElement>('input[type=file]', w).files![0],
-            name: need<HTMLInputElement>('input[type=text]', w).value.trim(),
-          }));
+        : [
+            ...all('.who.full', box).map((w) => ({
+              file: need<HTMLInputElement>('input[type=file]', w).files![0],
+              name: need<HTMLInputElement>('input[type=text]', w).value.trim(),
+            })),
+            ...(d ? all('#shots .full input') : []).map(
+              (i) => ({
+                file: (i as HTMLInputElement).files![0],
+                name: i.getAttribute('data-shot')!,
+              }),
+            ),
+          ];
       const names = who.map((w) => w.name.toLowerCase());
       const o = films();
       const free = x.tier.value === 'free';
@@ -1923,11 +2133,12 @@ declare const supabase: {
                 ? 'That is too long for an idea. Shorten it to about a page.'
                 : names.some((n) => !n)
                   ? 'Give every character a name.'
+                  : names.length > 30
+                    ? 'At most 30 pictures can be sent with one film.'
                   : new Set(names).size < names.length
                     ? 'Two characters have the same name.'
                     : '';
       if (err.textContent) return;
-      const go = need<HTMLButtonElement>('#film-go');
       go.disabled = true;
       go.textContent = 'Sending';
       const opt: Options = { shape: x.shape.value };
@@ -2495,15 +2706,12 @@ declare const supabase: {
     return box;
   }
 
-  /** The page "Swap in a video": the video, a name, and what happens then. */
-  function swapView() {
-    show('t-swap');
-    const f = need<HTMLFormElement>('#swap');
-    const input = need<HTMLInputElement>('input[name=clip]', f);
-    const title = need<HTMLInputElement>('input[name=title]', f);
-    const err = need('#swap-error');
-    const go = need<HTMLButtonElement>('#swap-go');
-    const v = need<HTMLVideoElement>('video', f);
+  /**
+   * The field for a video of one's own: shows it, and knows what is wrong
+   * with it before anything is sent.
+   */
+  function clipField(input: HTMLInputElement, err: HTMLElement) {
+    const v = need<HTMLVideoElement>('video', input.parentElement!);
     let long = 0;
     input.addEventListener('change', () => {
       const file = input.files?.[0];
@@ -2519,11 +2727,10 @@ declare const supabase: {
     v.addEventListener('loadedmetadata', () => {
       long = v.duration || 0;
     });
-    f.addEventListener('submit', (e) => {
-      e.preventDefault();
+    /** Why it cannot be sent, or nothing. */
+    return () => {
       const file = input.files?.[0];
-      const o = films();
-      err.textContent = !file
+      return !file
         ? 'Add a video.'
         : file.size > 50e6
           ? 'This video has ' +
@@ -2533,47 +2740,74 @@ declare const supabase: {
             ? 'This video has ' +
               Math.round(long) +
               ' seconds. At most 60 are possible.'
-            : /* Nothing said at all: a studio from before the update. */
-              o && o.swap === null
-              ? 'The studio has no model for this at the moment.'
-              : '';
-      if (err.textContent || !file || !S.user) return;
+            : '';
+    };
+  }
+
+  /** Uploads a video as it is, and puts the job for it in the queue. */
+  function sendClip(file: File, job: NewJob): PromiseLike<Job> {
+    if (!S.user) return Promise.reject(new Error('You are signed out.'));
+    const end = /\.(mov|webm)$/i.exec(file.name);
+    const path =
+      S.user.id +
+      '/' +
+      crypto.randomUUID() +
+      (end ? end[0].toLowerCase() : '.mp4');
+    return db.storage
+      .from('uploads')
+      .upload(path, file, { contentType: file.type || 'video/mp4' })
+      .then((r) => {
+        ok(r);
+        return db
+          .from('jobs')
+          .insert({ ...job, source_path: path })
+          .select(COLS)
+          .single();
+      })
+      .then((r) => {
+        const j: Job = ok(r);
+        S.jobs.unshift(j);
+        return j;
+      });
+  }
+
+  /** The page "Swap in a video": the video, a name, and what happens then. */
+  function swapView() {
+    show('t-swap');
+    const f = need<HTMLFormElement>('#swap');
+    const input = need<HTMLInputElement>('input[name=clip]', f);
+    const title = need<HTMLInputElement>('input[name=title]', f);
+    const err = need('#swap-error');
+    const go = need<HTMLButtonElement>('#swap-go');
+    const wrong = clipField(input, err);
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const file = input.files?.[0];
+      const o = films();
+      err.textContent =
+        wrong() ||
+        /* Nothing said at all: a studio from before the update. */
+        (o && o.swap === null
+          ? 'The studio has no model for this at the moment.'
+          : '');
+      if (err.textContent || !file) return;
       go.disabled = true;
       go.textContent = 'Uploading';
-      const end = /\.(mov|webm)$/i.exec(file.name);
-      const path =
-        S.user.id +
-        '/' +
-        crypto.randomUUID() +
-        (end ? end[0].toLowerCase() : '.mp4');
-      db.storage
-        .from('uploads')
-        .upload(path, file, { contentType: file.type || 'video/mp4' })
-        .then((r) => {
-          ok(r);
-          return db
-            .from('jobs')
-            .insert({
-              kind: 'film',
-              prompt:
-                title.value.trim() ||
-                file.name.replace(/\.[^.]*$/, '').slice(0, 80),
-              options: { start: 'swap' },
-              source_path: path,
-            })
-            .select(COLS)
-            .single();
-        })
-        .then((r) => {
-          const j: Job = ok(r);
-          S.jobs.unshift(j);
+      sendClip(file, {
+        kind: 'film',
+        prompt:
+          title.value.trim() || file.name.replace(/\.[^.]*$/, '').slice(0, 80),
+        options: { start: 'swap' },
+      }).then(
+        (j) => {
           location.hash = '#item-' + j.id;
-        })
-        .then(undefined, (bad) => {
+        },
+        (bad) => {
           err.textContent = why(bad);
           go.disabled = false;
           go.textContent = 'Find who is in it';
-        });
+        },
+      );
     });
   }
 
@@ -3020,7 +3254,8 @@ declare const supabase: {
       ),
       actions(j),
     );
-    if (j.status === 'done' && j.result_path) add(side, changeBox(j));
+    if (j.status === 'done' && j.result_path && !fromClip(j))
+      add(side, changeBox(j));
     view.replaceChildren(add(box, left, side));
   }
 

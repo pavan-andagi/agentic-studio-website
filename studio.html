@@ -135,11 +135,19 @@
       <div class="fields">
         <fieldset class="segs" id="start-row"><legend>How do you start?</legend>
           <label><input type="radio" name="start" value="story" checked><span>A story or a script</span></label>
-          <label><input type="radio" name="start" value="picture"><span>One picture that moves</span></label>
+          <label id="start-picture"><input type="radio" name="start" value="picture"><span>One picture</span></label>
+          <label><input type="radio" name="start" value="clip"><span>A video I have</span></label>
         </fieldset>
+        <div class="file" id="clip-row" hidden><span class="lbl">Your video</span>
+          <label class="drop wide"><input type="file" name="clip" accept="video/mp4,video/quicktime,video/webm"><span>Add a video</span><video muted playsinline preload="metadata" hidden></video></label>
+          <p class="hint">MP4, MOV or WebM, up to one minute and 50 MB. The studio watches it and writes a script that makes a film like it.</p></div>
         <label class="big"><span class="lbl" id="story-label">What happens?</span>
           <textarea name="story" rows="7" maxlength="200000" placeholder="A giant, as high as a mountain, kneels before a queen by a river. The camera flies round him to his shoulder. Two shots, about 15 seconds."></textarea>
           <span class="hint" id="story-hint"></span></label>
+        <div class="fields" id="film-only">
+        <fieldset id="shots-row" hidden><legend class="lbl">Your pictures for the shots</legend>
+          <div class="cast" id="shots"></div>
+          <p class="hint">A shot starts exactly on your picture. For a shot without one, the studio draws it.</p></fieldset>
         <fieldset id="cast-row"><legend class="lbl">Who is in it?</legend>
           <div class="cast" id="cast"></div>
           <p class="hint" id="cast-hint"></p></fieldset>
@@ -195,12 +203,13 @@
                 <select name="fps"></select></label>
             </div>
           </div></details>
+        </div>
       </div>
       <aside class="next">
         <h2>What happens next</h2>
         <p id="step-one"></p>
-        <p><b>2. You approve each step.</b> The film's page shows you what was made and asks. Approve it, or say what to change.</p>
-        <p><b>3. It films the shots.</b> No shot is filmed before you approve.</p>
+        <p id="step-two"></p>
+        <p id="step-three"></p>
         <div id="film-price"></div>
         <button class="blue" id="film-go">Start the film</button>
         <p class="error" role="alert" id="film-error"></p>
