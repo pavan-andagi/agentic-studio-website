@@ -1040,9 +1040,14 @@ declare const supabase: {
       if (s === 'stopped' || s === 'broken')
         add(
           a,
-          button(s === 'broken' ? 'Try again' : 'Continue', 'dark', (b) => {
-            ask(j, 'go', b);
-          }),
+          /* Plain after a stop: going on is a choice then, not what is next. */
+          button(
+            s === 'broken' ? 'Try again' : 'Continue the film',
+            s === 'broken' ? 'dark' : 'line',
+            (b) => {
+              ask(j, 'go', b);
+            },
+          ),
         );
     }
     if (!busy(j) && j.kind === 'describe')
@@ -2306,9 +2311,9 @@ declare const supabase: {
           (p.note === 'restarted'
             ? 'The pod or the studio was restarted while it worked on "' +
               step +
-              '". That step starts again.'
-            : 'You stopped it.') +
-          ' What you approved is kept. Press Continue when you are ready.',
+              '". That step starts again. What you approved is kept.'
+            : 'Nothing runs any more, and nothing more is spent. You can leave it like this, or delete it.') +
+          ' The film only goes on if you press "Continue the film".',
         look: '',
       };
     if (p.stage === 'who')
