@@ -23,6 +23,7 @@
     <a href="#picture" data-nav="picture">Pictures</a>
     <a href="#video" data-nav="video">Videos</a>
     <a href="#swap" data-nav="swap">Swap</a>
+    <a href="#voice" data-nav="voice">Voice</a>
     <a href="#library" data-nav="library">Library</a>
     <a href="#people" data-nav="people" id="nav-people" hidden>People</a>
     <a href="#money" data-nav="money" id="nav-money" hidden></a>
@@ -111,6 +112,7 @@
         <span class="pill">Change a video</span></span>
     </a>
   </div>
+  <p class="more">New: <a class="link" href="#voice">make a picture talk</a></p>
   <a class="asks" id="asks" href="#library" hidden></a>
   <div class="row"><h2>Latest work</h2><a class="link" href="#library">See everything</a></div>
   <div class="grid" id="latest"></div>
@@ -173,6 +175,52 @@
       </ol>
       <div><button class="blue" id="swap-go">Find who is in it</button>
         <p class="error" role="alert" id="swap-error"></p></div>
+    </div>
+  </form>
+</template>
+
+<template id="t-voice">
+  <h1>Make a picture talk</h1>
+  <p class="tip">One photo or drawing says what you write, or what you record. The lips and the face follow the voice.</p>
+  <form id="talk">
+    <div class="cols">
+      <div class="fields">
+        <div class="file"><span class="lbl">Who is talking?</span>
+          <label class="drop"><input type="file" name="source" accept="image/jpeg,image/png,image/webp"><span>Add a picture</span><img alt="" hidden></label>
+          <p class="hint">One clear face, from the front or a little from the side, with the mouth in sight.</p></div>
+        <fieldset class="segs"><legend>What is said?</legend>
+          <label><input type="radio" name="from" value="text" checked><span>I write it</span></label>
+          <label><input type="radio" name="from" value="sound"><span>My own recording</span></label>
+        </fieldset>
+        <div class="fields" id="talk-text">
+          <label class="big"><span class="lbl">The words</span>
+            <textarea name="words" rows="4" maxlength="900" placeholder="Hello, I am Maya. Welcome to my little shop by the sea."></textarea>
+            <span class="hint" id="talk-long">In any language of the list, in its own letters.</span></label>
+          <div class="pair">
+            <label class="big"><span class="lbl">Voice</span><select name="voice"></select></label>
+            <label class="big"><span class="lbl">Language</span><select name="language"></select></label>
+          </div>
+          <label class="big"><span class="lbl">How is it said?</span>
+            <input type="text" name="how" maxlength="40" placeholder="happy, whispers, serious. You can leave this empty."></label>
+        </div>
+        <div class="fields" id="talk-sound" hidden>
+          <div class="file"><span class="lbl">Your recording</span>
+            <div class="acts"><button type="button" class="line" id="talk-rec">Record now</button>
+              <label class="line pick"><input type="file" name="sound" accept="audio/*"><span>Choose a file</span></label></div>
+            <audio controls id="talk-play" hidden></audio>
+            <p class="hint" id="talk-rec-hint">Up to one minute. The video gets exactly this voice.</p></div>
+        </div>
+        <label class="big"><span class="lbl">Made by</span><select name="model"></select></label>
+        <label class="check"><input type="checkbox" name="may"><span>It is me, or the person agreed to it, or it is nobody real. The same is true for the voice.</span></label>
+      </div>
+      <aside class="next">
+        <h2>What happens next</h2>
+        <p><b>1. The studio checks the picture.</b> Is there a face that can talk?</p>
+        <p><b>2. It makes the voice and the video.</b> That takes 5 to 15 minutes. You can close this page.</p>
+        <p id="talk-price"></p>
+        <button class="blue" id="talk-go">Make it talk</button>
+        <p class="error" role="alert" id="talk-error"></p>
+      </aside>
     </div>
   </form>
 </template>
