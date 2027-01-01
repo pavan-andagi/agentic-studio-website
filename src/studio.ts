@@ -20,7 +20,14 @@
  * `swapkeep`: same outfit, new person. `change`: one thing changed. `propose`:
  * read a picture and write its prompt. `film`: a whole video.
  */
-type Kind = 'describe' | 'swap' | 'swapkeep' | 'change' | 'propose' | 'film';
+type Kind =
+  | 'describe'
+  | 'swap'
+  | 'swapkeep'
+  | 'change'
+  | 'propose'
+  | 'film'
+  | 'talk';
 /** Where a job is: waiting, being made, finished, or did not work. */
 type Status = 'queued' | 'running' | 'done' | 'failed';
 /** Picture sizes. The page calls them Normal, Large and 4K. */
@@ -55,6 +62,10 @@ interface Options {
   finish?: string;
   seconds?: number;
   fps?: number;
+  /** A picture that talks: whose voice, in which language, and how. */
+  voice?: string;
+  language?: string;
+  how?: string;
 }
 
 /** One of the nine steps a film goes through, and how far it is. */
@@ -268,7 +279,24 @@ interface FilmOffer {
 /** What the pod last said about itself: when it was awake, and its models. */
 interface Studio {
   seen_at: string | null;
-  catalog: { image_models?: Model[]; film?: FilmOffer | null } | null;
+  catalog: {
+    image_models?: Model[];
+    film?: FilmOffer | null;
+    talk?: TalkOffer | null;
+  } | null;
+}
+
+/** What the pod can do for a picture that talks. */
+interface TalkOffer {
+  models: { id: string; name: string; note: string; usd_second: number }[];
+  /** `{"George": "man, older, warm, British"}` */
+  voices: Record<string, string>;
+  languages: Record<string, string>;
+  /** The longest and the shortest it can be, in seconds. */
+  most: number;
+  least: number;
+  /** How many letters are said in a second, about. */
+  letters: number;
 }
 
 /** What this account may do: is it allowed, and how many jobs a day. */
@@ -362,6 +390,8 @@ declare const supabase: {
     member: Member | null;
   money: Money | null;
   pay: Pay | null;
+  /** Fills in what the pod offers, on the page with the voices. */
+  priced: (() => void) | null;
   /** The button that was pressed last, to press it again after paying. */
   pressed: HTMLButtonElement | null;
     studio: Studio | null;
@@ -396,6 +426,7 @@ declare const supabase: {
     member: null,
     money: null,
     pay: null,
+    priced: null,
     pressed: null,
     studio: null,
     jobs: [],
@@ -604,6 +635,7 @@ declare const supabase: {
     change: 'Picture, changed',
     propose: 'Prompt',
     film: 'Film',
+    talk: 'Talking picture',
   };
   /** Was a video read for it, and not a picture? */
   function fromClip(j: Job) {
@@ -618,6 +650,7 @@ declare const supabase: {
     if (j.options && j.options.title) return j.options.title;
     if (j.prompt) return j.prompt;
     if (j.kind === 'film') return 'Film from a script';
+    if (j.kind === 'talk') return 'A picture that talks';
     if (j.kind === 'swap') return 'A new character';
     if (j.kind === 'swapkeep') return 'Same outfit, new person';
     if (j.kind === 'propose')
@@ -804,7 +837,9 @@ declare const supabase: {
             ? fromClip(j)
               ? 'Watching the video, a few minutes'
               : 'Reading the picture'
-            : 'Drawing'
+            : j.kind === 'talk'
+              ? 'Making it talk, 5 to 15 minutes'
+              : 'Drawing'
           : awake()
             ? place(j)
             : 'Getting a machine ready',
@@ -1255,7 +1290,7 @@ declare const supabase: {
     prompt: string;
     hint: string;
   }
-  const SAY: Record<Exclude<Kind, 'change' | 'film'>, Labels> = {
+  const SAY: Record<Exclude<Kind, 'change' | 'film' | 'talk'>, Labels> = {
     describe: {
       prompt: 'What should it show?',
       hint: 'Portrait of a queen in a red and gold saree, soft forest light, gentle smile',
@@ -2919,6 +2954,269 @@ declare const supabase: {
     });
   }
 
+  /** How many seconds a sound has, or 0 when the browser cannot say. */
+  function soundLength(file: Blob): Promise<number> {
+    return file
+      .arrayBuffer()
+      .then((b) => {
+        const ctx = new AudioContext();
+        return ctx.decodeAudioData(b).then(
+          (x) => {
+            ctx.close();
+            return x.duration;
+          },
+          () => {
+            ctx.close();
+            return 0;
+          },
+        );
+      })
+      .catch(() => 0);
+  }
+
+  /** The page "Make a picture talk". */
+  function voiceView() {
+    show('t-voice');
+    const f = need<HTMLFormElement>('#talk');
+    const x = f.elements as HTMLFormControlsCollection & {
+      source: HTMLInputElement;
+      from: RadioNodeList;
+      words: HTMLTextAreaElement;
+      voice: HTMLSelectElement;
+      language: HTMLSelectElement;
+      how: HTMLInputElement;
+      sound: HTMLInputElement;
+      model: HTMLSelectElement;
+      may: HTMLInputElement;
+    };
+    const err = need('#talk-error');
+    const go_ = need<HTMLButtonElement>('#talk-go');
+    const rec = need<HTMLButtonElement>('#talk-rec');
+    const play = need<HTMLAudioElement>('#talk-play');
+    const hint = need('#talk-rec-hint');
+    /** The recording, and how long it is. */
+    let sound: Blob | null = null;
+    let long = 0;
+    let taping: MediaRecorder | null = null;
+    x.words.value = S.words.talk || '';
+
+    const offer = () =>
+      (S.studio && S.studio.catalog && S.studio.catalog.talk) || null;
+    const own = () => x.from.value === 'sound';
+    const text = () => x.words.value.trim();
+
+    /** How long it will be, as far as that is known. */
+    const seconds = () => {
+      const o = offer();
+      if (own()) return long ? Math.max(o ? o.least : 4, long) : 0;
+      return text()
+        ? Math.max(o ? o.least : 4, text().length / (o ? o.letters : 11))
+        : 0;
+    };
+
+    /** Shows what fits the choices, and the price of it. */
+    const fillIn = () => {
+      const o = offer();
+      need('#talk-text').hidden = own();
+      need('#talk-sound').hidden = !own();
+      if (o) {
+        choices(
+          x.voice,
+          Object.entries(o.voices).map(([n, about]) => [n, n + ', ' + about]),
+        );
+        choices(
+          x.language,
+          Object.entries(o.languages).sort((p, q) => p[1].localeCompare(q[1])),
+          'en',
+        );
+        choices(
+          x.model,
+          o.models.map((m) => [
+            m.id,
+            m.name + ', ' + m.note + ', ' + money(m.usd_second) + ' a second',
+          ]),
+        );
+      }
+      const n = seconds();
+      const m = o && o.models.filter((y) => y.id === x.model.value)[0];
+      need('#talk-price').textContent = !m
+        ? ''
+        : n
+          ? 'About ' +
+            Math.round(n) +
+            ' seconds, about ' +
+            money(n * m.usd_second + 0.02) +
+            '.'
+          : 'The price depends on how long it is: ' +
+            money(m.usd_second) +
+            ' a second.';
+      const over = !own() && !!o && n > o.most;
+      const say = need('#talk-long');
+      say.textContent = over
+        ? 'That is about ' + Math.round(n) + ' seconds. At most 60 are possible.'
+        : 'In any language of the list, in its own letters.';
+    };
+    S.priced = fillIn;
+
+    /** Takes a recording, and plays it back. */
+    const take = (b: Blob | null, secs: number) => {
+      if (play.src) URL.revokeObjectURL(play.src);
+      sound = b;
+      long = secs;
+      play.hidden = !b;
+      if (b) play.src = URL.createObjectURL(b);
+      else play.removeAttribute('src');
+      hint.textContent = b
+        ? 'This is what it will say, ' + Math.round(secs) + ' seconds.'
+        : 'Up to one minute. The video gets exactly this voice.';
+      fillIn();
+    };
+
+    rec.hidden = !(navigator.mediaDevices && window.MediaRecorder);
+    rec.addEventListener('click', () => {
+      if (taping) return taping.stop();
+      err.textContent = '';
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(
+        (mic) => {
+          const parts: Blob[] = [];
+          const began = Date.now();
+          const r = new MediaRecorder(mic);
+          taping = r;
+          take(null, 0);
+          rec.classList.add('on');
+          const tick = () => {
+            const s = Math.round((Date.now() - began) / 1000);
+            rec.textContent = 'Stop, ' + s + ' s';
+            /* Gone to another page, or a minute is full. */
+            if ((s >= 60 || !rec.isConnected) && r.state !== 'inactive')
+              r.stop();
+          };
+          const clock = setInterval(tick, 500);
+          tick();
+          r.addEventListener('dataavailable', (e) => parts.push(e.data));
+          r.addEventListener('stop', () => {
+            clearInterval(clock);
+            mic.getTracks().forEach((t) => t.stop());
+            taping = null;
+            rec.classList.remove('on');
+            rec.textContent = 'Record again';
+            if (rec.isConnected)
+              take(
+                new Blob(parts, { type: r.mimeType.split(';')[0] }),
+                (Date.now() - began) / 1000,
+              );
+          });
+          r.start();
+        },
+        () => {
+          err.textContent =
+            'The browser did not allow the microphone. Allow it in the address bar, or choose a file.';
+        },
+      );
+    });
+    x.sound.addEventListener('change', () => {
+      const file = x.sound.files?.[0];
+      x.sound.value = '';
+      if (!file) return;
+      soundLength(file).then((secs) => {
+        const bad = !secs
+          ? 'This file cannot be played here. Use an MP3, WAV or M4A.'
+          : secs > 60.9
+            ? 'This recording has ' +
+              Math.round(secs) +
+              ' seconds. At most 60 are possible.'
+            : file.size > 50e6
+              ? 'This file has ' + size(file.size) + '. At most 50 MB can be sent.'
+              : '';
+        take(bad ? null : file, bad ? 0 : secs);
+        err.textContent = bad;
+      });
+    });
+    x.source.addEventListener('change', () => preview(x.source));
+    f.addEventListener('input', () => {
+      S.words.talk = x.words.value;
+      err.textContent = '';
+      fillIn();
+    });
+    f.addEventListener('change', fillIn);
+
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const pic = x.source.files?.[0];
+      const o = offer();
+      const n = seconds();
+      err.textContent = !pic
+        ? 'Add the picture that should talk.'
+        : taping
+          ? 'Stop the recording first.'
+          : own() && !sound
+            ? 'Record something, or choose a file.'
+            : !own() && !text()
+              ? 'Write what should be said.'
+              : n > (o ? o.most : 60) + 1
+                ? 'That is about ' +
+                  Math.round(n) +
+                  ' seconds. At most 60 are possible.'
+                : !x.may.checked
+                  ? 'Tick the box: you need permission for the picture and the voice.'
+                  : S.studio && S.studio.catalog && S.studio.catalog.talk === null
+                    ? 'The studio has no model for this at the moment.'
+                    : '';
+      if (err.textContent || !pic || !S.user) return;
+      const mine = own() ? sound : null;
+      const who = S.user.id;
+      go_.disabled = true;
+      go_.textContent = 'Uploading';
+      Promise.all([
+        upload(pic),
+        mine
+          ? db.storage
+              .from('uploads')
+              .upload(
+                who + '/' + crypto.randomUUID() + '.audio',
+                mine,
+                { contentType: mine.type || 'audio/mpeg' },
+              )
+              .then((r) => ok(r).path as string)
+          : null,
+      ])
+        .then(([source, tape]) =>
+          db
+            .from('jobs')
+            .insert({
+              kind: 'talk',
+              prompt: mine ? null : text(),
+              source_path: source,
+              reference_path: tape,
+              options: {
+                ...(x.model.value ? { model: x.model.value } : {}),
+                ...(mine
+                  ? { seconds: Math.ceil(long * 10) / 10 }
+                  : {
+                      voice: x.voice.value,
+                      language: x.language.value,
+                      ...(x.how.value.trim() ? { how: x.how.value.trim() } : {}),
+                    }),
+              },
+            })
+            .select(COLS)
+            .single(),
+        )
+        .then((r) => {
+          const j: Job = ok(r);
+          S.jobs.unshift(j);
+          S.words.talk = '';
+          location.hash = '#item-' + j.id;
+        })
+        .catch((bad: Problem) => {
+          err.textContent = why(bad);
+          go_.disabled = false;
+          go_.textContent = 'Make it talk';
+        });
+    });
+    fillIn();
+  }
+
   /** The studio's own title of a question, in plainer words. */
   function heading(q: Ask) {
     if (q.stage === 'trend' && q.picks.length) return 'Which idea do you like?';
@@ -3337,7 +3635,20 @@ declare const supabase: {
     const side = el('div', 'side');
     if (j.status !== 'done') add(left, waiting(j));
     else if (j.kind === 'propose') add(left, el('p', 'prompt', j.result_text));
-    else {
+    else if (j.kind === 'talk') {
+      const v = el('video', 'shown');
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = 'metadata';
+      v.poster = link(j.thumb_path);
+      v.setAttribute('aria-label', title(j));
+      add(left, v);
+      if (link(j.result_path)) v.src = link(j.result_path);
+      else
+        sign([j.result_path]).then(() => {
+          if (link(job.result_path)) v.src = link(job.result_path);
+        });
+    } else {
       const i = el('img', 'shown');
       i.alt = title(j);
       i.src = link(j.result_path) || link(j.thumb_path);
@@ -3362,7 +3673,12 @@ declare const supabase: {
       ),
       actions(j),
     );
-    if (j.status === 'done' && j.result_path && !fromClip(j))
+    if (
+      j.status === 'done' &&
+      j.result_path &&
+      !fromClip(j) &&
+      j.kind !== 'talk'
+    )
       add(side, changeBox(j));
     view.replaceChildren(add(box, left, side));
   }
@@ -3477,6 +3793,7 @@ declare const supabase: {
     if (r === 'picture') return pictureView();
     if (r === 'video') return videoView();
     if (r === 'swap') return swapView();
+    if (r === 'voice') return voiceView();
     if (r === 'library') {
       show('t-library');
       fill(need('#all'), S.jobs);
@@ -3574,6 +3891,7 @@ declare const supabase: {
     }
     if (S.route === 'video') return offerFilm();
     if (S.route === 'swap' || S.route === 'people') return;
+    if (S.route === 'voice') return void (S.priced && S.priced());
     if (S.route === 'money' && S.money) {
       /* Only when it changed: a button may be at work. */
       const shown = find('#money-left');
