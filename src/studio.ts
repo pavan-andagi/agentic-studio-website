@@ -289,6 +289,17 @@ interface Money {
   given: { at: string; usd: number; why: string }[];
 }
 
+/** What the website says about paying by card (api/pay.ts). */
+interface Pay {
+  open: boolean;
+  /** False while Stripe is in its test mode. */
+  live: boolean;
+  /** Charged in steps of so many dollars, and never more than `most`. */
+  step: number;
+  most: number;
+  card: { brand: string; last4: string } | null;
+}
+
 /** What the owner sees of everybody. */
 interface People {
   margin: number;
@@ -299,6 +310,10 @@ interface People {
     active: boolean;
     pays: boolean;
     boss: boolean;
+    /** May pay while Stripe is in test mode. */
+    tester: boolean;
+    /** What they have paid by card, in real money. */
+    paid: number;
     left: number;
     jobs: number;
     /** What their work cost the owner, and what was taken for it. */
@@ -313,6 +328,7 @@ interface People {
 interface Problem {
   message?: string;
   code?: string;
+  details?: string | null;
 }
 
 /* supabase.js, loaded by the page before this file. */
@@ -345,6 +361,9 @@ declare const supabase: {
     user: { id: string } | null;
     member: Member | null;
   money: Money | null;
+  pay: Pay | null;
+  /** The button that was pressed last, to press it again after paying. */
+  pressed: HTMLButtonElement | null;
     studio: Studio | null;
     jobs: Job[];
     more: boolean;
@@ -376,6 +395,8 @@ declare const supabase: {
     user: null,
     member: null,
     money: null,
+    pay: null,
+    pressed: null,
     studio: null,
     jobs: [],
     more: false,
@@ -1184,7 +1205,10 @@ declare const supabase: {
   function why(e: Problem): string {
     const m = (e && e.message) || '';
     /* Not enough money. The database says how much is missing. */
-    if (e && e.code === 'PT402') return m;
+    if (e && e.code === 'PT402') {
+      short(e);
+      return m;
+    }
     if (e && e.code === '42501')
       return S.member && S.member.active
         ? 'The studio is not taking more work right now. You may have reached today’s limit of ' +
@@ -3550,7 +3574,13 @@ declare const supabase: {
     }
     if (S.route === 'video') return offerFilm();
     if (S.route === 'swap' || S.route === 'people') return;
-    if (S.route === 'money' && S.money) return moneyView(S.money);
+    if (S.route === 'money' && S.money) {
+      /* Only when it changed: a button may be at work. */
+      const shown = find('#money-left');
+      if (shown && shown.getAttribute('data-is') !== JSON.stringify(S.money))
+        moneyView(S.money);
+      return;
+    }
     if (same) return;
     const t = find<HTMLTextAreaElement>('textarea', view);
     /* Not under somebody's hands: a text half typed, a video playing. */
@@ -3636,12 +3666,254 @@ declare const supabase: {
     if (S.money && S.money.pays) a.textContent = dollars(S.money.left!) + ' left';
   }
 
+  const WHY: Record<string, string> = {
+    welcome: 'Free to start',
+    card: 'Paid by card',
+    'test card': 'Paid with a test card',
+    back: 'Paid back to your card',
+    'test back': 'Paid back to the test card',
+  };
+
+  /** Asks the website's own server about the card, or has it do something. */
+  async function pay(
+    what?: object,
+  ): Promise<Pay & { go?: string; done?: boolean }> {
+    const { data } = await db.auth.getSession();
+    const r = await fetch('/api/pay', {
+      method: what ? 'POST' : 'GET',
+      headers: {
+        Authorization: 'Bearer ' + (data.session?.access_token || ''),
+        ...(what ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(what ? { body: JSON.stringify(what) } : {}),
+    });
+    const got = await r.json().catch(() => ({}));
+    if (got.error || !r.ok)
+      throw new Error(got.error || 'The payment page did not answer.');
+    return got;
+  }
+
+  /**
+   * Goes to a page of Stripe or of a bank. What was typed in the forms would
+   * be lost by that, so this tab keeps it until it is back.
+   */
+  function leave(to: string) {
+    try {
+      sessionStorage.setItem('words', JSON.stringify([S.user?.id, S.words]));
+    } catch {
+      /* Not allowed in this browser. Then it has to be typed again. */
+    }
+    location.href = to;
+  }
+
+  /** The words from before `leave`, if the same person is back. */
+  function kept(): Record<string, string> {
+    try {
+      const [who, words] = JSON.parse(sessionStorage.getItem('words') || '[]');
+      sessionStorage.removeItem('words');
+      return who && who === S.user?.id ? words : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** `Visa ending in 4242` */
+  function called(c: { brand: string; last4: string }) {
+    return (
+      c.brand.charAt(0).toUpperCase() + c.brand.slice(1) + ' ending in ' + c.last4
+    );
+  }
+
+  /**
+   * Charges the card. True when the money is there; otherwise the page goes
+   * to the bank, which wants to see its customer first.
+   */
+  async function charge(usd: number): Promise<boolean> {
+    const r = await pay({
+      do: 'charge',
+      dollars: usd,
+      once: crypto.randomUUID(),
+    });
+    if (r.go) {
+      leave(r.go);
+      return false;
+    }
+    await refresh();
+    return true;
+  }
+
+  /** The card on the page "Your balance": add it, use it, remove it. */
+  async function cardBox() {
+    const box = need('#card');
+    const err = el('p', 'error');
+    err.setAttribute('role', 'alert');
+    /** Runs one button, and says under it when that goes wrong. */
+    const run = (b: HTMLButtonElement, what: () => Promise<unknown>) => {
+      const all_ = Array.from(box.querySelectorAll('button'));
+      const was = b.textContent;
+      all_.forEach((x) => (x.disabled = true));
+      b.textContent = 'One moment';
+      err.textContent = '';
+      what().catch((e: Error) => {
+        all_.forEach((x) => (x.disabled = false));
+        b.textContent = was;
+        err.textContent = e.message;
+      });
+    };
+    try {
+      const before = S.pay;
+      S.pay = await pay();
+      /* A payment may have been found that was not in the balance yet. */
+      if (!before) refresh();
+    } catch (e) {
+      if (!S.pay)
+        return box.replaceChildren(el('p', 'hint', (e as Error).message));
+    }
+    const p = S.pay!;
+    if (!box.isConnected) return;
+    if (!p.open)
+      return box.replaceChildren(
+        el(
+          'p',
+          'hint',
+          'Paying by card is not open yet. Ask the person who invited you for more.',
+        ),
+      );
+    const acts = el('div', 'acts');
+    const add_ = (text: string, look: string) =>
+      button(text, look, (b) => {
+        run(b, async () => {
+          const r = await pay({ do: 'card' });
+          if (r.go) leave(r.go);
+        });
+      });
+    box.replaceChildren();
+    if (!p.card)
+      add(
+        box,
+        el(
+          'p',
+          '',
+          'Nothing is charged when you add a card. If you need more than your balance, you see the amount first and decide.',
+        ),
+        add(acts, add_('Add a card', 'blue')),
+      );
+    else
+      add(
+        box,
+        el('p', '', called(p.card)),
+        add(
+          acts,
+          ...[p.step, p.step * 2, p.step * 4].map((n) =>
+            button('Add $' + n, 'line', (b) => {
+              run(b, () =>
+                charge(n).then((ok_) => {
+                  if (ok_ && S.route === 'money' && S.money)
+                    moneyView(S.money);
+                }),
+              );
+            }),
+          ),
+          add_('Use another card', 'link plainlink'),
+          button('Remove the card', 'link plainlink', (b) => {
+            run(b, () => pay({ do: 'remove' }).then(() => cardBox()));
+          }),
+        ),
+      );
+    if (!p.live)
+      add(
+        box,
+        el(
+          'p',
+          'hint',
+          'Test mode: no real money moves. Use the card number 4242 4242 4242 4242, any later date and any three digits.',
+        ),
+      );
+    add(box, err);
+  }
+
+  /**
+   * Something was refused because the balance is too small. Offers to charge
+   * the card with what is missing, and then presses the same button again.
+   */
+  async function short(e: Problem) {
+    const b = S.pressed;
+    let need_ = 0;
+    let left = 0;
+    try {
+      const d = JSON.parse(e.details || '{}');
+      need_ = Number(d.need) || 0;
+      left = Number(d.left) || 0;
+    } catch {
+      /* The words alone say enough. */
+    }
+    try {
+      S.pay = await pay();
+    } catch {
+      return;
+    }
+    const p = S.pay;
+    if (!p.open || find('#short')) return;
+    /* Above zero afterwards, or nothing starts. */
+    const usd = Math.ceil(Math.max(need_ - left, 0.01 - left) / p.step) * p.step;
+    const tpl = need<HTMLTemplateElement>('#t-short');
+    document.body.appendChild(tpl.content.cloneNode(true));
+    const box = need<HTMLDialogElement>('#short');
+    const go_ = need<HTMLButtonElement>('#short-go');
+    const err = need('.error', box);
+    box.addEventListener('close', () => box.remove());
+    need('#short-no').addEventListener('click', () => box.close());
+    need('#short-test').hidden = p.live;
+    const much = usd > p.most;
+    need('#short-text').textContent =
+      (e.message || '') +
+      (much
+        ? ' That is more than can be added at once. Add money on the page "Your balance" first.'
+        : p.card
+          ? ' What you do not use stays in your balance.'
+          : ' Add a card first. Nothing is charged for adding it.');
+    go_.textContent =
+      much || !p.card
+        ? 'Go to your balance'
+        : 'Charge $' + usd + ' and go on';
+    if (p.card && !much)
+      need('#short-text').append(
+        ' It is charged to your ' + called(p.card) + '.',
+      );
+    go_.addEventListener('click', () => {
+      if (much || !p.card) {
+        box.close();
+        location.hash = '#money';
+        return;
+      }
+      go_.disabled = true;
+      go_.textContent = 'Charging';
+      err.textContent = '';
+      charge(usd).then(
+        (ok_) => {
+          if (!ok_) return;
+          box.close();
+          if (b && b.isConnected && !b.disabled) b.click();
+        },
+        (bad: Error) => {
+          go_.disabled = false;
+          go_.textContent = 'Try again';
+          err.textContent = bad.message;
+        },
+      );
+    });
+    box.showModal();
+  }
+
   /** The page with one's own balance. */
   function moneyView(m: Money) {
     show('t-money');
-    need('#money-left').textContent = m.pays
-      ? dollars(m.left!)
-      : 'You do not pay here';
+    const sum = need('#money-left');
+    sum.textContent = m.pays ? dollars(m.left!) : 'You do not pay here';
+    sum.setAttribute('data-is', JSON.stringify(m));
+    need('#card').hidden = !m.pays;
+    need('#card').previousElementSibling!.toggleAttribute('hidden', !m.pays);
+    if (m.pays) cardBox();
     const held = need('#money-held');
     held.hidden = !(m.held! > 0);
     held.textContent =
@@ -3655,7 +3927,7 @@ declare const supabase: {
           el('li'),
           add(
             el('div', 'who-is'),
-            el('b', '', g.why === 'welcome' ? 'Free to start' : 'Added for you'),
+            el('b', '', WHY[g.why] || 'Added for you'),
             el('small', '', day(g.at)),
           ),
           el('b', '', dollars(g.usd)),
@@ -3753,7 +4025,9 @@ declare const supabase: {
                       dollars(p.charged) +
                       ', which cost you ' +
                       dollars(p.cost) +
-                      '.'
+                      '. Paid ' +
+                      dollars(p.paid) +
+                      ' by card.'
                     : 'Does not pay. Cost so far ' + dollars(p.cost) + '.') +
                   ' ' +
                   p.jobs +
@@ -3777,6 +4051,17 @@ declare const supabase: {
               }),
             );
           }
+          if (p.pays)
+            add(
+              li,
+              button(
+                p.tester ? 'Stop test payments' : 'Allow test payments',
+                'link plainlink',
+                (b) => {
+                  act('let_try', { person: p.id, yes: !p.tester }, b);
+                },
+              ),
+            );
           if (!p.boss)
             add(
               li,
@@ -3913,6 +4198,15 @@ declare const supabase: {
   byId('signout').addEventListener('click', () => {
     db.auth.signOut({ scope: 'local' });
   });
+  /* Which button was pressed last: after paying, it is pressed again. */
+  document.addEventListener(
+    'click',
+    (e) => {
+      const b = (e.target as Element).closest?.('button');
+      if (b && !b.closest('#short')) S.pressed = b;
+    },
+    true,
+  );
   window.addEventListener('hashchange', go);
 
   /* Runs on every sign-in, sign-out and page load. It empties S, so that
@@ -3926,10 +4220,10 @@ declare const supabase: {
     S.user = user;
     S.jobs = [];
     S.links = {};
-    S.words = {};
+    S.words = user ? kept() : {};
     S.films = {};
     S.last = null;
-    S.member = S.studio = S.money = null;
+    S.member = S.studio = S.money = S.pay = null;
     S.line = {};
     S.seen = '';
     S.route = location.hash.slice(1) || 'home';

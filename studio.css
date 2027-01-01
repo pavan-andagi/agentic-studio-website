@@ -301,3 +301,11 @@ aside{flex:1 1 320px;max-width:440px;min-width:0}
 .invite .error{flex-basis:100%;margin:0;overflow-wrap:anywhere}
 .invite .error:empty{display:none}
 .about{margin:0 0 32px;max-width:62ch;color:var(--soft)}
+.card{margin:16px 0 40px;max-width:62ch}
+.card p{margin:0 0 16px}
+.card .acts,.short .acts{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.short{width:min(460px,calc(100vw - 40px));padding:28px;border:0;
+  border-radius:20px;color:var(--ink)}
+.short::backdrop{background:rgb(20 33 61/.45)}
+.short p{margin:14px 0}
+.short .error:empty{display:none}

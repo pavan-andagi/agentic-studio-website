@@ -59,8 +59,21 @@
   <p class="sum" id="money-left"></p>
   <p class="hint" id="money-held" hidden></p>
   <p class="about">Every film and picture takes its cost from your balance. Before anything expensive is filmed, you see the price and approve it. When the balance is used up, nothing new starts.</p>
+  <h2>Your card</h2>
+  <div class="card" id="card"><p class="hint">Looking...</p></div>
   <h2>Money added</h2>
   <ul class="list" id="money-list"></ul>
+</template>
+
+<template id="t-short">
+  <dialog class="short" id="short" aria-labelledby="short-title">
+    <h2 id="short-title">Your balance is not enough</h2>
+    <p id="short-text"></p>
+    <p class="hint" id="short-test" hidden>Test mode: no real money moves.</p>
+    <p class="error" role="alert"></p>
+    <div class="acts"><button type="button" class="blue" id="short-go"></button>
+      <button type="button" class="line" id="short-no">Not now</button></div>
+  </dialog>
 </template>
 
 <template id="t-people">
