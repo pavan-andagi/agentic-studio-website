@@ -24,6 +24,8 @@
     <a href="#video" data-nav="video">Videos</a>
     <a href="#swap" data-nav="swap">Swap</a>
     <a href="#library" data-nav="library">Library</a>
+    <a href="#people" data-nav="people" id="nav-people" hidden>People</a>
+    <a href="#money" data-nav="money" id="nav-money" hidden></a>
     <button type="button" class="plain" id="signout">Sign out</button>
   </nav>
 </header>
@@ -38,6 +40,40 @@
     <button class="blue">Sign in</button>
     <p class="error" role="alert"></p>
   </form>
+</template>
+
+<template id="t-join">
+  <form class="login" id="join">
+    <h1>You are invited</h1>
+    <p id="join-text">Make your account. Your first work is free, up to one dollar.</p>
+    <label>Email<input type="email" name="email" autocomplete="username" required></label>
+    <label>Password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+    <button class="blue">Make my account</button>
+    <p class="error" role="alert"></p>
+    <p><button type="button" class="link plainlink" id="join-other">I have an account already</button></p>
+  </form>
+</template>
+
+<template id="t-money">
+  <h1>Your balance</h1>
+  <p class="sum" id="money-left"></p>
+  <p class="hint" id="money-held" hidden></p>
+  <p class="about">Every film and picture takes its cost from your balance. Before anything expensive is filmed, you see the price and approve it. When the balance is used up, nothing new starts.</p>
+  <h2>Money added</h2>
+  <ul class="list" id="money-list"></ul>
+</template>
+
+<template id="t-people">
+  <h1>People</h1>
+  <p class="about" id="people-rules"></p>
+  <form class="invite" id="invite">
+    <label class="big"><span class="lbl">Invite somebody</span>
+      <input type="text" name="note" maxlength="80" placeholder="Their name, for you to remember"></label>
+    <button class="blue">Make a link</button>
+    <p class="error" role="alert"></p>
+  </form>
+  <ul class="list" id="invites"></ul>
+  <ul class="list" id="people"></ul>
 </template>
 
 <template id="t-home">

@@ -277,6 +277,38 @@ interface Member {
   daily_limit: number;
 }
 
+/** What somebody has to spend, and what every price is multiplied by. */
+interface Money {
+  pays: boolean;
+  /** The owner: may invite, and sees everybody. */
+  boss: boolean;
+  rate: number;
+  left: number | null;
+  /** Set aside for work that was approved and is not finished. */
+  held: number | null;
+  given: { at: string; usd: number; why: string }[];
+}
+
+/** What the owner sees of everybody. */
+interface People {
+  margin: number;
+  welcome: number;
+  people: {
+    id: string;
+    email: string;
+    active: boolean;
+    pays: boolean;
+    boss: boolean;
+    left: number;
+    jobs: number;
+    /** What their work cost the owner, and what was taken for it. */
+    cost: number;
+    charged: number;
+    last: string | null;
+  }[];
+  invites: { code: string; note: string; until: string }[];
+}
+
 /** The parts of an error that this page looks at. */
 interface Problem {
   message?: string;
@@ -312,6 +344,7 @@ declare const supabase: {
   interface State {
     user: { id: string } | null;
     member: Member | null;
+  money: Money | null;
     studio: Studio | null;
     jobs: Job[];
     more: boolean;
@@ -340,6 +373,7 @@ declare const supabase: {
   const S: State = {
     user: null,
     member: null,
+    money: null,
     studio: null,
     jobs: [],
     more: false,
@@ -482,10 +516,21 @@ declare const supabase: {
     return r.data as NonNullable<T>;
   }
 
-  /** Writes a price: 0.0336 becomes `$0.04`. */
+  /**
+   * Writes the price of something the studio made or can make: 0.0336 becomes
+   * `$0.04`. The studio knows what it pays itself. Somebody who pays for it
+   * sees the price with the margin on top, the same that is taken.
+   */
   function money(usd: number) {
+    const all_ = usd * (S.money ? S.money.rate : 1);
     /* Up to the next cent: never cheaper than it turns out to be. */
-    return '$' + (Math.ceil(usd * 100 - 0.01) / 100).toFixed(2);
+    return '$' + (Math.ceil(all_ * 100 - 0.01) / 100).toFixed(2);
+  }
+
+  /** Writes an amount that is exactly what it says, like a balance. */
+  function dollars(usd: number) {
+    const cents = Math.floor(Math.abs(usd) * 100 + 0.01) / 100;
+    return (usd < 0 && cents ? '-$' : '$') + cents.toFixed(2);
   }
 
   /**
@@ -605,6 +650,11 @@ declare const supabase: {
     if (S.user && S.member && !S.member.active) {
       text = 'This account is not allowed to make anything yet.';
       bad = true;
+    } else if (S.money && S.money.pays && S.money.left! <= 0) {
+      text =
+        S.money.held! > 0
+          ? 'All of your balance is set aside for the work that is running.'
+          : 'Your balance is used up. What you made stays here, and nothing new starts.';
     } else if (S.user && S.member && !awake()) {
       const b = S.jobs.filter(busy);
       text = b.length
@@ -632,12 +682,15 @@ declare const supabase: {
         .limit(n + 1),
       db.from('studio').select('seen_at,catalog').maybeSingle(),
       db.from('members').select('active,daily_limit').maybeSingle(),
+      db.rpc('my_money'),
     ]).then((r) => {
       const rows: Job[] = ok(r[0]);
       S.more = rows.length > n;
       S.jobs = rows.slice(0, n);
       S.studio = ok(r[1]) || null;
       S.member = ok(r[2]) || { active: false, daily_limit: 0 };
+      /* Before website.sql is run again there is no such thing as money. */
+      S.money = r[3].error ? null : r[3].data;
       return Promise.all([
         inLine(),
         sign(
@@ -1125,6 +1178,8 @@ declare const supabase: {
    */
   function why(e: Problem): string {
     const m = (e && e.message) || '';
+    /* Not enough money. The database says how much is missing. */
+    if (e && e.code === 'PT402') return m;
     if (e && e.code === '42501')
       return S.member && S.member.active
         ? 'The studio is not taking more work right now. You may have reached today’s limit of ' +
@@ -1206,8 +1261,13 @@ declare const supabase: {
     db.from('jobs')
       .update({ wish: wish })
       .eq('id', j.id)
-      .then(() => {
-        return refresh();
+      .then((r) => {
+        return refresh().then(() => {
+          if (r.error) {
+            draw();
+            trouble(why(r.error));
+          }
+        });
       });
   }
 
@@ -3373,8 +3433,11 @@ declare const supabase: {
   function draw(): void {
     top_.hidden = !S.user;
     tell();
-    if (!S.user) return login();
     const r = S.route;
+    if (!S.user) return r.indexOf('join-') === 0 ? joinView(r.slice(5)) : login();
+    if (r.indexOf('join-') === 0) return enter(r.slice(5));
+    byId('nav-people').hidden = !(S.money && S.money.boss);
+    purse();
     all('[data-nav]').forEach((a) => {
       const here =
         a.getAttribute('data-nav') ===
@@ -3396,6 +3459,8 @@ declare const supabase: {
       return;
     }
     if (r.indexOf('item-') === 0) return itemView(r.slice(5));
+    if (r === 'money' && S.money) return moneyView(S.money);
+    if (r === 'people' && S.money && S.money.boss) return peopleView();
     show('t-home');
     fill(need('#latest'), S.jobs.slice(0, 4));
     const turn = S.jobs.filter(asking);
@@ -3460,6 +3525,7 @@ declare const supabase: {
    */
   function repaint() {
     tell();
+    purse();
     const now = JSON.stringify([
       awake(),
       S.jobs.map((j) => {
@@ -3478,7 +3544,8 @@ declare const supabase: {
       return;
     }
     if (S.route === 'video') return offerFilm();
-    if (S.route === 'swap') return;
+    if (S.route === 'swap' || S.route === 'people') return;
+    if (S.route === 'money' && S.money) return moneyView(S.money);
     if (same) return;
     const t = find<HTMLTextAreaElement>('textarea', view);
     /* Not under somebody's hands: a text half typed, a video playing. */
@@ -3555,6 +3622,248 @@ declare const supabase: {
     }, ms);
   }
 
+  /* ---- people and money --------------------------------------------- */
+  /** The balance in the menu, for somebody who pays. */
+  function purse() {
+    const a = byId('nav-money');
+    a.hidden = !(S.money && S.money.pays);
+    if (S.money && S.money.pays) a.textContent = dollars(S.money.left!) + ' left';
+  }
+
+  /** The page with one's own balance. */
+  function moneyView(m: Money) {
+    show('t-money');
+    need('#money-left').textContent = m.pays
+      ? dollars(m.left!)
+      : 'You do not pay here';
+    const held = need('#money-held');
+    held.hidden = !(m.held! > 0);
+    held.textContent =
+      dollars(m.held || 0) +
+      ' more is set aside for work you approved. What is not needed comes back.';
+    const list = need('#money-list');
+    m.given.forEach((g) => {
+      add(
+        list,
+        add(
+          el('li'),
+          add(
+            el('div', 'who-is'),
+            el('b', '', g.why === 'welcome' ? 'Free to start' : 'Added for you'),
+            el('small', '', day(g.at)),
+          ),
+          el('b', '', dollars(g.usd)),
+        ),
+      );
+    });
+    if (!m.given.length) add(list, el('li', '', 'Nothing yet.'));
+  }
+
+  /** The address that lets one person in. */
+  function inviteLink(code: string) {
+    return location.origin + location.pathname + '#join-' + code;
+  }
+
+  /** The owner's page: who is here, what they have, and letting people in. */
+  function peopleView() {
+    show('t-people');
+    const f = need<HTMLFormElement>('#invite');
+    const note = need<HTMLInputElement>('input', f);
+    const go_ = need<HTMLButtonElement>('button', f);
+    const err = need('.error', f);
+    /** Does one thing in the database, and then shows the lists again. */
+    const act = (name: string, what: object, b: HTMLButtonElement) => {
+      b.disabled = true;
+      err.textContent = '';
+      return Promise.resolve(db.rpc(name, what))
+        .then((r) => {
+          if (!ok(r)) throw new Error('The database said no.');
+          return fillIn();
+        })
+        .catch((e: Problem) => {
+          err.textContent = why(e);
+        })
+        .then(() => {
+          b.disabled = false;
+        });
+    };
+    const fillIn = () =>
+      Promise.resolve(db.rpc('people')).then((r) => {
+        const d = ok(r) as People;
+        if (S.route !== 'people') return;
+        need('#people-rules').textContent =
+          'Everybody new starts with ' +
+          dollars(d.welcome) +
+          ' for free. After that they pay what it costs you, and ' +
+          Math.round(d.margin * 100) +
+          '% on top.';
+        const open = need('#invites');
+        open.replaceChildren();
+        d.invites.forEach((i) => {
+          add(
+            open,
+            add(
+              el('li'),
+              add(
+                el('div', 'who-is'),
+                el('b', '', i.note || 'Invitation'),
+                el('small', '', 'Works once, until ' + day(i.until)),
+              ),
+              button('Copy the link', 'line', (b) => {
+                navigator.clipboard.writeText(inviteLink(i.code)).then(
+                  () => {
+                    b.textContent = 'Copied';
+                  },
+                  () => {
+                    err.textContent = inviteLink(i.code);
+                  },
+                );
+              }),
+              button('Cancel it', 'link plainlink', (b) => {
+                act('uninvite', { c: i.code }, b);
+              }),
+            ),
+          );
+        });
+        const list = need('#people');
+        list.replaceChildren();
+        d.people.forEach((p) => {
+          const li = add(
+            el('li'),
+            add(
+              el('div', 'who-is'),
+              el('b', '', p.email),
+              el(
+                'small',
+                '',
+                (p.active ? '' : 'Shut out. ') +
+                  (p.pays
+                    ? dollars(p.left) +
+                      ' left. Used ' +
+                      dollars(p.charged) +
+                      ', which cost you ' +
+                      dollars(p.cost) +
+                      '.'
+                    : 'Does not pay. Cost so far ' + dollars(p.cost) + '.') +
+                  ' ' +
+                  p.jobs +
+                  (p.jobs === 1 ? ' piece of work' : ' pieces of work') +
+                  (p.last ? ', the last on ' + day(p.last) : '') +
+                  '.',
+              ),
+            ),
+          );
+          if (p.pays) {
+            const n = el('input');
+            n.type = 'number';
+            n.step = '1';
+            n.value = '5';
+            n.setAttribute('aria-label', 'Dollars for ' + p.email);
+            add(
+              li,
+              n,
+              button('Add dollars', 'line', (b) => {
+                act('give', { person: p.id, amount: Number(n.value) }, b);
+              }),
+            );
+          }
+          if (!p.boss)
+            add(
+              li,
+              button(p.active ? 'Shut out' : 'Let in again', 'link plainlink', (b) => {
+                act('let_in', { person: p.id, yes: !p.active }, b);
+              }),
+            );
+          add(list, li);
+        });
+      });
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      act('invite', { said: note.value }, go_).then(() => {
+        note.value = '';
+      });
+    });
+    fillIn().catch((e: Problem) => {
+      err.textContent = why(e);
+    });
+  }
+
+  /**
+   * The page behind an invitation link, for somebody without an account. What
+   * happens after it is in `enter`.
+   */
+  function joinView(code: string) {
+    show('t-join');
+    const f = need<HTMLFormElement>('#join');
+    const x = f.elements as HTMLFormControlsCollection & {
+      email: HTMLInputElement;
+      password: HTMLInputElement;
+    };
+    const go_ = need<HTMLButtonElement>('button.blue', f);
+    const err = need('.error', f);
+    let old = false;
+    db.rpc('invite_ok', { c: code }).then((r) => {
+      if (r.error || r.data) return;
+      go_.disabled = true;
+      err.textContent =
+        'This invitation was used already, or is too old. Ask for a new one.';
+    });
+    need('#join-other').addEventListener('click', () => {
+      old = !old;
+      go_.textContent = old ? 'Sign in' : 'Make my account';
+      x.password.autocomplete = old ? 'current-password' : 'new-password';
+      need('#join-other').textContent = old
+        ? 'I need a new account'
+        : 'I have an account already';
+    });
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      go_.disabled = true;
+      err.textContent = '';
+      const who = { email: x.email.value.trim(), password: x.password.value };
+      const sent: PromiseLike<{
+        error: Problem | null;
+        data: { session: unknown };
+      }> = old
+        ? db.auth.signInWithPassword(who)
+        : db.auth.signUp(who);
+      sent.then((r) => {
+        /* Signed in: onAuthStateChange goes on from here. */
+        if (!r.error && r.data.session) return;
+        go_.disabled = false;
+        const c = r.error && r.error.code;
+        err.textContent = !r.error
+          ? 'Look in your email and confirm the address. Then open this invitation again.'
+          : c === 'user_already_exists' || c === 'email_exists'
+            ? 'There is an account with this email. Choose "I have an account already".'
+            : c === 'invalid_credentials'
+              ? 'That email and password do not match.'
+              : c === 'weak_password'
+                ? 'Choose a longer password.'
+                : c === 'signup_disabled'
+                  ? 'New accounts are switched off at the moment. Tell the person who invited you.'
+                  : why(r.error);
+      });
+    });
+  }
+
+  /** Signed in and on an invitation link: uses it, and goes to the start. */
+  function enter(code: string) {
+    db.rpc('join_studio', { c: code }).then((r) => {
+      const bad = r.error || !r.data;
+      refresh().then(() => {
+        location.replace('#home');
+        if (bad)
+          setTimeout(() => {
+            notice.textContent =
+              'This invitation was used already, or is too old. Ask for a new one.';
+            notice.className = 'notice bad';
+            notice.hidden = false;
+          }, 50);
+      });
+    });
+  }
+
   /* ---- signing in ---------------------------------------------------------- */
   /**
    * The sign-in page. On success nothing happens here: `onAuthStateChange`, at
@@ -3610,7 +3919,7 @@ declare const supabase: {
     S.words = {};
     S.films = {};
     S.last = null;
-    S.member = S.studio = null;
+    S.member = S.studio = S.money = null;
     S.line = {};
     S.seen = '';
     S.route = location.hash.slice(1) || 'home';
